@@ -19,6 +19,12 @@ StructureResolver = Callable[[str, str], str | None]
 
 _FORMAT = re.compile(r"1\.[0-9]+\.[0-9]+")
 _RESOURCE = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
+# Reviewed modern Bedrock/Java 26.3 whole-block identities and default states.
+# These mappings certify the block, not any placement or survival rules.
+_STATELESS_PLANTS = {
+    "minecraft:short_grass", "minecraft:fern", "minecraft:dandelion",
+    "minecraft:poppy", "minecraft:pink_tulip", "minecraft:blue_orchid",
+}
 
 
 @dataclass(frozen=True)
@@ -138,6 +144,15 @@ def _matching_blocks(value, label, resolve):
     return {"type": "minecraft:matching_blocks", "blocks": list(dict.fromkeys(ids))}
 
 
+def _with_vegetation(resolve):
+    def resolve_block(name, states):
+        state = resolve(name, states) if resolve is not None else None
+        if state is None and not states and name in _STATELESS_PLANTS:
+            return JavaBlockState(name, {})
+        return state
+    return resolve_block
+
+
 def _single_block(body, resolve, resolve_match):
     _fields(body, {"description", "places_block", "enforce_placement_rules", "enforce_survivability_rules",
                    "may_replace", "may_attach_to"}, "single_block_feature")
@@ -149,19 +164,25 @@ def _single_block(body, resolve, resolve_match):
         _require(type(flag) is bool, f"{field} must be a boolean")
         if flag:
             raise _Manual(f"{field}: {reason}")
-    state, _ = _block(body.get("places_block"), "places_block", resolve)
+    state, _ = _block(body.get("places_block"), "places_block", _with_vegetation(resolve))
+    resolve_match = _with_vegetation(resolve_match)
     predicate = _matching_blocks(body.get("may_replace"), "may_replace", resolve_match)
     if "may_attach_to" in body:
         attachment = body["may_attach_to"]
         _require(isinstance(attachment, dict), "may_attach_to must be an object")
-        if attachment.keys() != {"bottom"}:
+        if "bottom" not in attachment or attachment.keys() - {"bottom", "top"}:
             raise _Manual("may_attach_to: only a bottom attachment is translated")
-        bottom = attachment["bottom"]
-        if isinstance(bottom, str):
-            bottom = [bottom]
-        support = _matching_blocks(bottom, "may_attach_to.bottom", resolve_match)
-        support["offset"] = [0, -1, 0]
-        predicate = {"type": "minecraft:all_of", "predicates": [predicate, support]}
+        predicates = [predicate]
+        for face, dy in (("bottom", -1), ("top", 1)):
+            if face not in attachment:
+                continue
+            blocks = attachment[face]
+            if isinstance(blocks, str):
+                blocks = [blocks]
+            neighbor = _matching_blocks(blocks, f"may_attach_to.{face}", resolve_match)
+            neighbor["offset"] = [0, dy, 0]
+            predicates.append(neighbor)
+        predicate = {"type": "minecraft:all_of", "predicates": predicates}
     # SimpleBlockFeature always checks canSurvive; ReplaceBlockFeature doesn't.
     # Filter as a placed child so a failed predicate also fails the feature.
     return {"type": "minecraft:sequence", "features": [{
@@ -211,10 +232,14 @@ def translate_feature(document: object, *, resolve_block: BlockResolver | None =
 
     Ore count becomes Java vein size, not an exact block count: vein shape,
     exposure sampling, and seed-level parity are not preserved. Single-block
-    placement only supports explicit unchecked placement, a whole-block
-    replacement allowlist, and an optional check on the block directly below.
+    placement requires both enforcement flags to be explicitly false and a
+    whole-block replacement allowlist. An optional bottom attachment may also
+    require a top match; both neighbor checks and the replacement must pass.
+    Rotation, side/count constraints, and state-specific matches are not lowered.
     Supply resolve_single_block_match when single-block predicate equivalence
     differs from placement equivalence. If omitted, resolve_block handles both.
+    If the resolver returns None, reviewed stateless vanilla plants may resolve
+    directly; custom IDs and explicit states always need the supplied resolver.
 
     Resolve templates only when the converted NBT is available, has the requested
     fixed facing already baked in, and Java's centered X/Z placement origin and
