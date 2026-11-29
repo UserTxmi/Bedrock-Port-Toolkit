@@ -1,0 +1,34 @@
+# Private workspace files
+/odd/
+/.atl/
+/.pi/
+
+# Local conversion outputs and third-party inputs
+output/
+out/
+generated/
+derivatives/
+archives/
+*.mcaddon
+*.mcpack
+*.mcworld
+*.mctemplate
+*.mcstructure
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.jar
+
+# Build artifacts and local test environments
+build/
+dist/
+*.egg-info/
+.gradle/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
