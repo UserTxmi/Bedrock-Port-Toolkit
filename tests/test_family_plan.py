@@ -47,9 +47,18 @@ class FamilyPlanTests(unittest.TestCase):
     def test_cli_compatibility_and_internal_emitter_handoff(self):
         report = self.cli("inspect")
         entries = self.entries(report)
+        partial_equipment = {
+            "stylus": ["Java durability capacity is emitted, but Bedrock wear hooks require manual implementation."],
+            "visor": ["Java equipment slot is emitted, but Bedrock worn visuals require manual implementation."],
+        }
+        for name, limitations in partial_equipment.items():
+            with self.subTest(item=name):
+                row = entries[f"enamelworks:{name}"]
+                self.assertEqual((row["status"], row["compatibility"], row.get("limitations")),
+                                 ("planned", "manual", limitations))
         self.assertEqual(len(report["entries"]), 10)
-        self.assertEqual(report["compatibility_totals"], {"automatic": 8, "manual": 1, "unsupported": 1})
-        automatic = {"chip", "stylus", "visor", "spindle", "tile", "tile_recipe", "press_tile", "fire_tile"}
+        self.assertEqual(report["compatibility_totals"], {"automatic": 6, "manual": 3, "unsupported": 1})
+        automatic = {"chip", "spindle", "tile", "tile_recipe", "press_tile", "fire_tile"}
         self.assertEqual({entry["id"] for entry in entries.values()
                           if (entry["status"], entry["compatibility"]) == ("planned", "automatic")},
                          {f"enamelworks:{name}" for name in automatic})
@@ -89,11 +98,19 @@ class FamilyPlanTests(unittest.TestCase):
             "type": "minecraft:item", "name": "enamelworks:chip",
             "modifier": {"type": "minecraft:set_count", "count": 3}}]}]})
 
-        conversion = self.cli("convert", self.root / "fabric")
+        output = self.root / "fabric"
+        conversion = self.cli("convert", output)
         self.assertEqual(conversion["inventory"], report)
         self.assertEqual(conversion["counts"], {"planned": 8, "emitted": 8, "unsupported": 2})
-        self.assertEqual({entry["id"] for entry in conversion["emitted"]},
-                         {f"enamelworks:{name}" for name in automatic})
+        emitted = {entry["id"]: entry for entry in conversion["emitted"]}
+        self.assertEqual(set(emitted), {f"enamelworks:{name}" for name in automatic | partial_equipment.keys()})
+        for name, limitations in partial_equipment.items():
+            identifier = f"enamelworks:{name}"
+            self.assertEqual(emitted[identifier], {"id": identifier, "type": "item", "limitations": limitations})
+        java = (output / "src/generated/main/java/bedrockport/generated/GeneratedMod.java").read_text(encoding="utf-8")
+        self.assertIn(".setId(key).durability(83)", java)
+        self.assertIn("new AttributeModifier(Item.BASE_ATTACK_DAMAGE_ID, 5", java)
+        self.assertIn(".setId(key).stacksTo(1).equippable(EquipmentSlot.HEAD)", java)
 
     def test_table_and_item_references_require_pack_visibility(self):
         other = self.source / "Other"
@@ -113,7 +130,7 @@ class FamilyPlanTests(unittest.TestCase):
         self.change(self.logic / "manifest.json", lambda doc: doc["dependencies"].append({
             "uuid": manifest["header"]["uuid"], "version": manifest["header"]["version"]}))
         report = self.cli("inspect")
-        self.assertEqual(report["compatibility_totals"], {"automatic": 8, "manual": 1, "unsupported": 1})
+        self.assertEqual(report["compatibility_totals"], {"automatic": 6, "manual": 3, "unsupported": 1})
         self.assertEqual(self.entries(report)["enamelworks:tile"]["status"], "planned")
         self.assertFalse(any(entry["source"].endswith(relative) for entry in report["entries"]))
         self.write(table, table_doc)
@@ -170,4 +187,4 @@ class FamilyPlanTests(unittest.TestCase):
         self.assert_rejected(entries, "tile", "unsupported", "unsupported loot table fields: format_version, minecraft:item")
         self.assert_rejected(entries, "spindle", "unsupported", "unresolved item: enamelworks:tile")
         self.assert_rejected(entries, "tile_recipe", "unsupported", "unresolved recipe item: enamelworks:tile")
-        self.assertEqual(report["compatibility_totals"], {"automatic": 3, "manual": 1, "unsupported": 6})
+        self.assertEqual(report["compatibility_totals"], {"automatic": 1, "manual": 3, "unsupported": 6})

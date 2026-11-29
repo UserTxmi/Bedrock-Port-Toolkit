@@ -346,6 +346,7 @@ def _entity(definition, packs, resources):
     _fields(body, fields, f"{kind} fields")
     components = body.get("components")
     data = {"menu_category": definition.menu_category}
+    limitations = []
     equipment = block_plan = textures = None
     if kind == "item":
         _require(isinstance(components, dict), "components must be an object")
@@ -363,6 +364,11 @@ def _entity(definition, packs, resources):
         size = components.get("minecraft:max_stack_size", 64)
         _require(type(size) is int and 1 <= size <= 64, "max stack size must be an integer from 1 to 64")
         data["stack_size"] = equipment.stack_size if equipment is not None else size
+        if equipment is not None:
+            if equipment.durability is not None:
+                limitations.append("Java durability capacity is emitted, but Bedrock wear hooks require manual implementation.")
+            if equipment.slot is not None:
+                limitations.append("Java equipment slot is emitted, but Bedrock worn visuals require manual implementation.")
     elif definition.native_shape:
         _require(isinstance(components, dict), "components must be an object")
         shape_body = {**body, "components": {key: value for key, value in components.items() if key != "minecraft:loot"}}
@@ -386,7 +392,7 @@ def _entity(definition, packs, resources):
         path, texture = resources.texture(packs, kind, texture_key)
     data.update(texture=path, names=resources.names(packs, kind, definition.id))
     return definition.entry(data=data, texture_bytes=texture, equipment=equipment, block_plan=block_plan,
-                            textures=textures)
+                            textures=textures, manual=bool(limitations), limitations=tuple(limitations))
 
 
 def _recipe(definition, entities, allowed):

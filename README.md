@@ -14,22 +14,29 @@ python -B -m unittest discover
 `inspect` reads an unpacked add-on or ZIP-based `.mcaddon`/`.mcpack` without
 extracting it. Its JSON inventory classifies entries as `automatic`, `manual`, or
 `unsupported` in the `compatibility` field and counts them in
-`compatibility_totals`. The older `status` field still uses `planned` for
-convertible entries and `unsupported` for all others, with a reason. Resource
-packs are linked by manifest UUID and version. Invalid or unreadable inputs
-exit with an error. `convert` writes a Fabric project to a separate directory
-and reports the inventory, emitted IDs, and counts. It does not run Gradle.
+`compatibility_totals`. Separately, `status: planned` means `convert` emits
+all or part of the entry. Partial conversions are `manual` and list their
+limitations in both the inventory and `emitted` records. Entries not emitted
+have `status: unsupported` and a reason; they can be `manual` or `unsupported`
+in `compatibility`. The legacy `counts.unsupported` counts all non-emitted
+entries; use `compatibility_totals` for the three-way breakdown. Resource packs
+are linked by manifest UUID and version. Invalid or unreadable inputs exit
+with an error. `convert` writes a Fabric project to a separate directory and
+does not run Gradle.
 
 Version 0.2.0 adds automatic conversion for recognized full-block pillars with
-X/Y/Z placement and side/end textures; equipment properties such as durability,
+X/Y/Z placement and side/end textures; equipment properties such as durability capacity,
 main-hand attack bonuses, handheld models, and player armor slots; shapeless
 crafting and regular furnace smelting; and simple block loot with item drops.
 
 - Stair, slab, and wall traits alone are `manual`: confirm geometry, collision,
   waterlogging, and behavior such as corners, merging, or connections.
-- Armor slot mapping does not preserve worn visuals. Nonzero protection is
-  `manual` because the damage reduction formulas differ. Custom mining and
-  combat behavior need manual Java rules.
+- Damageable items retain durability capacity, not Bedrock wear hooks.
+  Wearable items retain the equipment slot, not worn visuals. Nonzero
+  protection requires manual conversion because the damage reduction formulas
+  differ. Custom mining and combat behavior need manual Java rules.
+- A shapeless recipe with a validated item unlock can be crafted, but
+  preserving its recipe-book unlock requires manual implementation.
 - Block loot supports fixed or ranged pool rolls, weighted item entries, and
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
