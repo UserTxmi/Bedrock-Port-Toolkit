@@ -28,6 +28,8 @@ _ORE_LIMITATION = ("Java vein size uses the source count, but vein shape, exposu
 _VANILLA_DEFAULTS = {
     "minecraft:emerald_block", "minecraft:deepslate_coal_ore", "minecraft:deepslate", "minecraft:basalt",
 }
+# Whole-block identities for single-block predicates, independent of Java's snowy state.
+_SINGLE_BLOCK_MATCHES = {"minecraft:grass_block", "minecraft:dirt", "minecraft:podzol"}
 
 
 def read_world_definition(definition, raw, folder):
@@ -78,6 +80,7 @@ def _lookup(registry, identifier, allowed):
 
 def _feature(definition, allowed, blocks, structures):
     block_problem, template = None, {}
+    key = next(key for key in definition.document if key.startswith("minecraft:"))
 
     def resolve_block(name, states):
         nonlocal block_problem
@@ -92,6 +95,16 @@ def _feature(definition, allowed, blocks, structures):
         family = "cube" if target.block_plan is None else target.block_plan.family
         return translate_palette_entry(name, states, resolve_custom=lambda _: CustomBlockDependency(target.id, family)).state
 
+    def resolve_single_block_placement(name, states):
+        if name == "minecraft:snow_layer" and not states:
+            return JavaBlockState("minecraft:snow", {"layers": "1"})
+        return resolve_block(name, states)
+
+    def resolve_single_block_match(name, states):
+        if not states and name in _SINGLE_BLOCK_MATCHES:
+            return JavaBlockState(name, {})
+        return resolve_block(name, states)
+
     def resolve_structure(name, facing):
         target, problem = _lookup(structures, name, allowed)
         if target is not None and target.structure_nbt:
@@ -101,8 +114,9 @@ def _feature(definition, allowed, blocks, structures):
         # NBT and CLI rotation do not certify the worldgen anchor or facing.
         return None
 
-    result = translate_feature(definition.document, resolve_block=resolve_block, resolve_structure=resolve_structure)
-    key = next(key for key in definition.document if key.startswith("minecraft:"))
+    resolve_placement = resolve_single_block_placement if key == "minecraft:single_block_feature" else resolve_block
+    result = translate_feature(definition.document, resolve_block=resolve_placement,
+                               resolve_structure=resolve_structure, resolve_single_block_match=resolve_single_block_match)
     if (key in _COMPOUND and result.identifier is not None and result.status == "unsupported"
             and result.reason == f"configured feature type is not translated: {key}"):
         result = FeatureTranslation(result.identifier, "manual", reason=f"Recreate {_COMPOUND[key]} in Java.")

@@ -138,7 +138,7 @@ def _matching_blocks(value, label, resolve):
     return {"type": "minecraft:matching_blocks", "blocks": list(dict.fromkeys(ids))}
 
 
-def _single_block(body, resolve):
+def _single_block(body, resolve, resolve_match):
     _fields(body, {"description", "places_block", "enforce_placement_rules", "enforce_survivability_rules",
                    "may_replace", "may_attach_to"}, "single_block_feature")
     for field, reason in (
@@ -150,7 +150,7 @@ def _single_block(body, resolve):
         if flag:
             raise _Manual(f"{field}: {reason}")
     state, _ = _block(body.get("places_block"), "places_block", resolve)
-    predicate = _matching_blocks(body.get("may_replace"), "may_replace", resolve)
+    predicate = _matching_blocks(body.get("may_replace"), "may_replace", resolve_match)
     if "may_attach_to" in body:
         attachment = body["may_attach_to"]
         _require(isinstance(attachment, dict), "may_attach_to must be an object")
@@ -159,7 +159,7 @@ def _single_block(body, resolve):
         bottom = attachment["bottom"]
         if isinstance(bottom, str):
             bottom = [bottom]
-        support = _matching_blocks(bottom, "may_attach_to.bottom", resolve)
+        support = _matching_blocks(bottom, "may_attach_to.bottom", resolve_match)
         support["offset"] = [0, -1, 0]
         predicate = {"type": "minecraft:all_of", "predicates": [predicate, support]}
     # SimpleBlockFeature always checks canSurvive; ReplaceBlockFeature doesn't.
@@ -196,7 +196,8 @@ def _structure(body, resolve):
 
 
 def translate_feature(document: object, *, resolve_block: BlockResolver | None = None,
-                      resolve_structure: StructureResolver | None = None) -> FeatureTranslation:
+                      resolve_structure: StructureResolver | None = None,
+                      resolve_single_block_match: BlockResolver | None = None) -> FeatureTranslation:
     """Translate one decoded Bedrock feature document without reading or writing files.
 
     Resolve blocks in the owning pack's dependency scope. Reuse verified block
@@ -212,6 +213,8 @@ def translate_feature(document: object, *, resolve_block: BlockResolver | None =
     exposure sampling, and seed-level parity are not preserved. Single-block
     placement only supports explicit unchecked placement, a whole-block
     replacement allowlist, and an optional check on the block directly below.
+    Supply resolve_single_block_match when single-block predicate equivalence
+    differs from placement equivalence. If omitted, resolve_block handles both.
 
     Resolve templates only when the converted NBT is available, has the requested
     fixed facing already baked in, and Java's centered X/Z placement origin and
@@ -240,7 +243,8 @@ def translate_feature(document: object, *, resolve_block: BlockResolver | None =
         if kind == "minecraft:ore_feature":
             result = _ore(body, resolve_block)
         elif kind == "minecraft:single_block_feature":
-            result = _single_block(body, resolve_block)
+            resolve_match = resolve_block if resolve_single_block_match is None else resolve_single_block_match
+            result = _single_block(body, resolve_block, resolve_match)
         elif kind == "minecraft:structure_template_feature":
             result = _structure(body, resolve_structure)
         elif kind == "minecraft:tree_feature":
