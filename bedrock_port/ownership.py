@@ -16,10 +16,12 @@ from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
 from .structure_gametest import PLACEMENT_ARENA, PLACEMENT_SOURCE, PLACEMENT_TEST, structure_id
+from .world_composition_native import AGGREGATE_RUNTIME
 from .world_rules import _identifier as _worldgen_identifier
 
 
 GENERATED = "src/generated/main"
+AGGREGATE_HELPER = f"{GENERATED}/java/{AGGREGATE_RUNTIME.java_path}"
 _LEDGER = ".bedrock-port-generated.json"
 _MANUAL = ("src/main/java", "src/main/resources")
 _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
@@ -31,6 +33,7 @@ _FIXED_OUTPUTS = {
     "settings.gradle",
     f"{GENERATED}/resources/data/minecraft/tags/block/walls.json",
     f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
+    AGGREGATE_HELPER,
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
@@ -218,6 +221,13 @@ def write_project(source, output, files):
     _validate_paths(old.keys() | hashes.keys(), expand | collapse)
     for directory in (*_MANUAL, *_GENERATED_ROOTS):
         _check(root, directory, directory=True)
+    if AGGREGATE_HELPER in files:
+        manual_helper = root / _MANUAL[0] / AGGREGATE_RUNTIME.java_path
+        if _check(root, manual_helper.parent.relative_to(root).as_posix(), directory=True):
+            for child in manual_helper.parent.iterdir():
+                if child.name.casefold() == manual_helper.name.casefold():
+                    relative = child.relative_to(root).as_posix()
+                    raise InputError(f"conflicting generated helper: {relative!r}")
     directories = set()
     for directory in _GENERATED_ROOTS:
         _check_generated_tree(root, directory, old, directories)

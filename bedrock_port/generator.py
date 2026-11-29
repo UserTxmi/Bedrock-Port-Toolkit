@@ -5,10 +5,12 @@ from .block_rules import render_registration, render_resources
 from .equipment import render_equipment_item_model, render_equipment_registration
 from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
                        gametest_files, generated_id, recipe_payload)
-from .ownership import GENERATED, worldgen_id, write_project
+from .ownership import AGGREGATE_HELPER, GENERATED, worldgen_id, write_project
 from .planner import _identifier
 from .reader import InputError
 from .structure_gametest import structure_id
+from .world_composition import CompositionPlan
+from .world_composition_native import AGGREGATE_RUNTIME, AGGREGATE_TYPE
 from .world_features import FeatureTranslation
 from .world_rules import FeatureRulePlan, _identifier as _worldgen_identifier
 
@@ -174,6 +176,7 @@ def _project_files(entries):
     item_registrations = []
     block_registrations = []
     feature_attachments = []
+    worldgen_registrations = []
     blocks = {}
     languages = {}
     walls = []
@@ -203,9 +206,17 @@ def _project_files(entries):
             namespace, name = worldgen_id(entry.id)
             if kind == "world_feature":
                 feature = entry.world_feature
-                if (not isinstance(feature, FeatureTranslation) or feature.status != "automatic"
+                if (not isinstance(feature, (FeatureTranslation, CompositionPlan)) or feature.status != "automatic"
                         or feature.identifier != entry.id or not isinstance(feature.configured_feature, dict)):
                     raise InputError(f"invalid configured feature plan: {entry.id}")
+                runtime = getattr(feature, "runtime", None)
+                expected_runtime = (AGGREGATE_RUNTIME if feature.configured_feature.get("type") == AGGREGATE_TYPE
+                                    else None)
+                if runtime != expected_runtime:
+                    raise InputError(f"invalid configured feature runtime: {entry.id}")
+                if runtime is not None and AGGREGATE_HELPER not in files:
+                    files[AGGREGATE_HELPER] = AGGREGATE_RUNTIME.java_source.encode()
+                    worldgen_registrations.append(f"        {AGGREGATE_RUNTIME.registration}")
                 resource(f"data/{namespace}/worldgen/feature/{name}.json", feature.configured_feature)
             else:
                 rule = entry.world_rule
@@ -306,7 +317,7 @@ def _project_files(entries):
         resource(f"assets/{namespace}/lang/{locale}.json", translations)
     files[f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"] = (
         _MAIN % (_WORLDGEN_IMPORTS if feature_attachments else "",
-                 "\n".join(block_registrations + item_registrations + feature_attachments))).encode()
+                 "\n".join(worldgen_registrations + block_registrations + item_registrations + feature_attachments))).encode()
     return files
 
 
