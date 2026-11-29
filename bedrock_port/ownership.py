@@ -16,6 +16,7 @@ from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
 from .structure_gametest import PLACEMENT_ARENA, PLACEMENT_SOURCE, PLACEMENT_TEST, structure_id
+from .world_rules import _identifier as _worldgen_identifier
 
 
 GENERATED = "src/generated/main"
@@ -49,7 +50,24 @@ _STRUCTURE_OUTPUTS = (
     _STRUCTURE_NBT_OUTPUT,
     re.compile(rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/structure/([^/]+)/(.+)/{PLACEMENT_TEST}\.json"),
 )
+_WORLDGEN_OUTPUT = re.compile(
+    rf"{GENERATED}/resources/data/([^/]+)/worldgen/(?:feature|placed_feature)/(.+)\.json")
+_NESTED_FILE_OUTPUTS = (_STRUCTURE_NBT_OUTPUT, _WORLDGEN_OUTPUT)
 _LANGUAGE_OUTPUT = re.compile(rf"{GENERATED}/resources/assets/([^/]+)/lang/[a-z]{{2,3}}_[a-z]{{2}}\.json")
+
+
+def worldgen_id(identifier):
+    """Validate authored configured/placed feature IDs for both rendering and ownership."""
+    message = f"invalid generated worldgen identifier: {identifier!r}"
+    try:
+        # Both generated registries reserve the vanilla namespace.
+        _worldgen_identifier(identifier, message, placed=True)
+        namespace, name = identifier.split(":", 1)
+        if len(name.rsplit("/", 1)[-1] + ".json") <= 255:
+            return namespace, name
+    except ValueError:
+        pass
+    raise InputError(message)
 
 
 def _managed(path):
@@ -68,6 +86,13 @@ def _managed(path):
             except InputError:
                 return False
             return True
+    match = _WORLDGEN_OUTPUT.fullmatch(path)
+    if match:
+        try:
+            worldgen_id(f"{match[1]}:{match[2]}")
+        except InputError:
+            return False
+        return True
     match = _LANGUAGE_OUTPUT.fullmatch(path)
     return match is not None and match[1] != "minecraft" and _identifier(f"{match[1]}:_")
 
@@ -183,13 +208,13 @@ def write_project(source, output, files):
                 raise InputError(f"unowned output file: {child.name!r}")
     old = _read_ledger(root)
     hashes = {path: _digest(data) for path, data in sorted(files.items())}
-    # A structure template may become a parent of another template (or vice versa).
-    # Validate each generation separately and allow only exact-name NBT shape changes.
+    # A file with a nested registry ID may become a parent directory or vice versa.
+    # Validate each generation separately and allow only exact-name shape changes.
     _validate_paths(hashes)
     expand = {parent for path in hashes for parent in _parents(path)
-              if parent in old and _STRUCTURE_NBT_OUTPUT.fullmatch(parent)}
+              if parent in old and any(pattern.fullmatch(parent) for pattern in _NESTED_FILE_OUTPUTS)}
     collapse = {parent for path in old for parent in _parents(path)
-                if parent in hashes and _STRUCTURE_NBT_OUTPUT.fullmatch(parent)}
+                if parent in hashes and any(pattern.fullmatch(parent) for pattern in _NESTED_FILE_OUTPUTS)}
     _validate_paths(old.keys() | hashes.keys(), expand | collapse)
     for directory in (*_MANUAL, *_GENERATED_ROOTS):
         _check(root, directory, directory=True)

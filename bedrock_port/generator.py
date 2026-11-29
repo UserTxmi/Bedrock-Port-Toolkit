@@ -5,10 +5,12 @@ from .block_rules import render_registration, render_resources
 from .equipment import render_equipment_item_model, render_equipment_registration
 from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
                        gametest_files, generated_id, recipe_payload)
-from .ownership import GENERATED, write_project
+from .ownership import GENERATED, worldgen_id, write_project
 from .planner import _identifier
 from .reader import InputError
 from .structure_gametest import structure_id
+from .world_features import FeatureTranslation
+from .world_rules import FeatureRulePlan, _identifier as _worldgen_identifier
 
 
 _SETTINGS = """\
@@ -87,7 +89,7 @@ package bedrockport.generated;
 
 import java.util.function.Function;
 import net.fabricmc.api.ModInitializer;
-import net.minecraft.core.Registry;
+%simport net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
@@ -137,10 +139,41 @@ def _json(value):
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
+_WORLDGEN_IMPORTS = """\
+import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
+import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.levelgen.GenerationStep;
+"""
+
+
+def _attach_feature(identifier, rule):
+    error = f"invalid placed feature plan: {identifier}"
+    if (not isinstance(rule, FeatureRulePlan) or rule.status != "planned" or rule.id != identifier
+            or not isinstance(rule.placed_feature, dict) or rule.feature_id != rule.placed_feature.get("feature")
+            or not isinstance(rule.placed_feature.get("placement"), list)
+            or not isinstance(rule.biome_selector, str) or rule.dimension != "minecraft:overworld"
+            or rule.generation_step not in ("UNDERGROUND_ORES", "VEGETAL_DECORATION")):
+        raise InputError(error)
+    tag = rule.biome_selector.startswith("#")
+    try:
+        biome = _worldgen_identifier(rule.biome_selector.removeprefix("#"), error)
+        _worldgen_identifier(rule.feature_id, error)
+    except ValueError as exc:
+        raise InputError(error) from exc
+    selector = (f'BiomeSelectors.tag(TagKey.create(Registries.BIOME, Identifier.parse("{biome}")))' if tag
+                else f'BiomeSelectors.includeByKey(ResourceKey.create(Registries.BIOME, Identifier.parse("{biome}")))')
+    # This limits biome eligibility, not the dimensions where the modified biome can be reused.
+    return (f'        BiomeModifications.addFeature(BiomeSelectors.foundInOverworld().and({selector}), '
+            f'GenerationStep.Decoration.{rule.generation_step}, '
+            f'ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("{identifier}")));')
+
+
 def _project_files(entries):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
     item_registrations = []
     block_registrations = []
+    feature_attachments = []
     blocks = {}
     languages = {}
     walls = []
@@ -165,6 +198,19 @@ def _project_files(entries):
             if not isinstance(entry.structure_nbt, bytes) or not entry.structure_nbt:
                 raise InputError(f"missing Java structure NBT: {entry.id}")
             asset(f"data/{namespace}/structure/{name}.nbt", entry.structure_nbt)
+            continue
+        if kind in ("world_feature", "feature_rule"):
+            namespace, name = worldgen_id(entry.id)
+            if kind == "world_feature":
+                feature = entry.world_feature
+                if (not isinstance(feature, FeatureTranslation) or feature.status != "automatic"
+                        or feature.identifier != entry.id or not isinstance(feature.configured_feature, dict)):
+                    raise InputError(f"invalid configured feature plan: {entry.id}")
+                resource(f"data/{namespace}/worldgen/feature/{name}.json", feature.configured_feature)
+            else:
+                rule = entry.world_rule
+                feature_attachments.append(_attach_feature(entry.id, rule))
+                resource(f"data/{namespace}/worldgen/placed_feature/{name}.json", rule.placed_feature)
             continue
         namespace, name = generated_id(entry.id)
         data = entry.data
@@ -259,7 +305,8 @@ def _project_files(entries):
     for (namespace, locale), translations in languages.items():
         resource(f"assets/{namespace}/lang/{locale}.json", translations)
     files[f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"] = (
-        _MAIN % "\n".join(block_registrations + item_registrations)).encode()
+        _MAIN % (_WORLDGEN_IMPORTS if feature_attachments else "",
+                 "\n".join(block_registrations + item_registrations + feature_attachments))).encode()
     return files
 
 

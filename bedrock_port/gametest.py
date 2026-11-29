@@ -283,7 +283,9 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
         "name": "Bedrock Port GameTests", "environment": "server", "entrypoints": {"main": [_ENTRYPOINT]},
         "depends": {"bedrock_port_generated": "*", "fabric-gametest-api-v1": "*"}})
 
-    for entry in sorted(plan.planned, key=lambda entry: (entry.kind, entry.id)):
+    # Registry resources and biome attachment do not prove natural generation.
+    entries = (entry for entry in plan.planned if entry.kind not in ("world_feature", "feature_rule"))
+    for entry in sorted(entries, key=lambda entry: (entry.kind, entry.id)):
         kind = entry.kind
         data = entry.data
         max_ticks = 20
