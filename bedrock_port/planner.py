@@ -1,18 +1,23 @@
 """Inventory Bedrock definitions and produce plans only for the supported subset."""
-from collections import Counter
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
 import struct
 import zlib
 
+from .block_rules import BlockPlan, plan_block
+from .equipment import EquipmentPlan, plan_equipment
 from .reader import InputError, Pack, read_addon, read_json, safe_path
+from .recipe_loot import convert_block_loot, convert_recipe
 
 
 _ID = re.compile(r"[a-z0-9_][a-z0-9_.-]*:[a-z0-9_][a-z0-9_.-]*")
 _FORMAT = re.compile(r"1\.[0-9]+\.[0-9]+")
 _LOCALE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
-_TYPES = {"items": "item", "blocks": "block", "recipes": "recipe_shaped"}
+_TYPES = {"items": ("item",), "blocks": ("block",),
+          "recipes": ("recipe_shaped", "recipe_shapeless", "recipe_furnace")}
+_COMPATIBILITY = ("automatic", "manual", "unsupported")
 
 
 @dataclass(frozen=True)
@@ -24,9 +29,22 @@ class Entry:
     reason: str | None = None
     data: dict | None = None
     texture_bytes: bytes | None = field(default=None, repr=False)
+    equipment: EquipmentPlan | None = None
+    block_plan: BlockPlan | None = None
+    textures: dict[str, bytes] | None = field(default=None, repr=False)
+    recipe_json: dict | None = None
+    loot_json: dict | None = None
+    manual: bool = False
+
+    @property
+    def compatibility(self) -> str:
+        if self.reason is None:
+            return "automatic"
+        return "manual" if self.manual else "unsupported"
 
     def report(self):
-        value = {"type": self.kind, "id": self.id, "source": self.source, "pack_uuid": self.pack_uuid}
+        value = {"type": self.kind, "id": self.id, "source": self.source, "pack_uuid": self.pack_uuid,
+                 "compatibility": self.compatibility}
         if self.reason is None:
             value.update(status="planned", data=self.data)
             if self.data is not None and self.data.get("menu_category") is not None:
@@ -49,7 +67,9 @@ class Plan:
         return tuple(entry for entry in self.entries if entry.reason is None)
 
     def report(self) -> dict:
-        return {"packs": [{"source": pack.source, "uuid": pack.uuid, "name": pack.name,
+        totals = Counter(entry.compatibility for entry in self.entries)
+        return {"compatibility_totals": {key: totals[key] for key in _COMPATIBILITY},
+                "packs": [{"source": pack.source, "uuid": pack.uuid, "name": pack.name,
                            "type": pack.kind, "version": list(pack.version),
                            "dependencies": [uuid for uuid, _ in pack.dependencies],
                            "issues": list(self.pack_issues[pack.uuid])} for pack in self.packs],
@@ -108,15 +128,18 @@ def _dependencies(packs):
 @dataclass
 class _Definition:
     pack: Pack
+    path: str
     source: str
     kind: str
     id: str | None = None
     reason: str | None = None
+    document: dict | None = None
     body: dict | None = None
     menu_category: str | None = None
+    native_shape: bool = False
 
-    def entry(self, *, reason=None, data=None, texture=None):
-        return Entry(self.kind, self.id, self.source, self.pack.uuid, reason, data, texture)
+    def entry(self, **fields):
+        return Entry(self.kind, self.id, self.source, self.pack.uuid, **fields)
 
 
 def _definitions(pack):
@@ -130,12 +153,12 @@ def _definitions(pack):
         } or (folder == "textures" and path.endswith(".png"))
             or (folder == "texts" and path.endswith(".lang"))):
             continue
-        expected = _TYPES.get(folder) if sep and pack.kind == "data" else None
+        expected = _TYPES.get(folder, ()) if sep and pack.kind == "data" else ()
         source = (pack.source + ("" if pack.source.endswith("!") else "/")
                   if pack.source != "." else "") + path
-        definition = _Definition(pack, source, expected or folder)
+        definition = _Definition(pack, path, source, expected[0] if expected else folder)
         try:
-            if not path.endswith(".json"):
+            if not path.endswith(".json") or (pack.kind == "data" and folder == "loot_tables"):
                 raise InputError(f"unsupported {pack.kind} content: {folder}")
             document = read_json(raw)
             _require(isinstance(document, dict), "definition must be an object")
@@ -148,13 +171,25 @@ def _definitions(pack):
                 id_ = body["description"].get("identifier")
                 if _identifier(id_):
                     definition.id = id_
-            _require(expected == definition.kind, f"unsupported definition type: {key}")
-            _fields(document, {"format_version", key}, "definition fields")
+            _require(definition.kind in expected, f"unsupported definition type: {key}")
+            description = body.get("description") if isinstance(body, dict) else None
+            definition.native_shape = definition.kind == "block" and (
+                (isinstance(body, dict) and "permutations" in body)
+                or (isinstance(description, dict) and bool(description.keys() & {"states", "traits"}))
+            )
+            envelope = {"format_version", key}
+            if definition.native_shape:
+                envelope.add("use_beta_features")
+            _fields(document, envelope, "definition fields")
             version = document.get("format_version")
             _require(isinstance(version, str) and _FORMAT.fullmatch(version), "unsupported definition format_version")
             _require(isinstance(body, dict), "definition body must be an object")
-            fields = {"identifier", "menu_category"} if expected != "recipe_shaped" else {"identifier"}
-            description = _fields(body.get("description"), fields, "description fields")
+            fields = {"identifier"}
+            if definition.kind in {"item", "block"}:
+                fields.add("menu_category")
+            if definition.native_shape:
+                fields.update({"states", "traits"})
+            description = _fields(description, fields, "description fields")
             _require(definition.id is not None and not definition.id.startswith("minecraft:"),
                      "expected a custom namespaced identifier")
             if "menu_category" in description:
@@ -163,7 +198,7 @@ def _definitions(pack):
                 _require(category in ("construction", "nature", "equipment", "items", "none"),
                          "unsupported menu category")
                 definition.menu_category = category
-            definition.body = body
+            definition.document, definition.body = document, body
         except InputError as exc:
             definition.reason = str(exc)
         yield definition
@@ -300,11 +335,21 @@ def _language(raw):
 
 def _entity(definition, packs, resources):
     kind, body = definition.kind, definition.body
-    _fields(body, {"description", "components"}, f"{kind} fields")
+    fields = {"description", "components"}
+    if definition.native_shape:
+        fields.add("permutations")
+    _fields(body, fields, f"{kind} fields")
     components = body.get("components")
     data = {"menu_category": definition.menu_category}
+    equipment = block_plan = textures = None
     if kind == "item":
-        _fields(components, {"minecraft:icon", "minecraft:max_stack_size"}, "components")
+        _require(isinstance(components, dict), "components must be an object")
+        equipment = plan_equipment(body)
+        if equipment.status == "manual":
+            return definition.entry(reason="; ".join(equipment.reasons), manual=True)
+        if equipment.status == "not_applicable":
+            equipment = None
+            _fields(components, {"minecraft:icon", "minecraft:max_stack_size"}, "components")
         icon = components.get("minecraft:icon")
         if isinstance(icon, dict):
             icon = _fields(icon, {"textures"}, "icon fields")
@@ -312,9 +357,18 @@ def _entity(definition, packs, resources):
         texture_key = _string(icon, "expected one default item icon")
         size = components.get("minecraft:max_stack_size", 64)
         _require(type(size) is int and 1 <= size <= 64, "max stack size must be an integer from 1 to 64")
-        data["stack_size"] = size
+        data["stack_size"] = equipment.stack_size if equipment is not None else size
+    elif definition.native_shape:
+        _require(isinstance(components, dict), "components must be an object")
+        shape_body = {**body, "components": {key: value for key, value in components.items() if key != "minecraft:loot"}}
+        block_plan = plan_block({**definition.document, "minecraft:block": shape_body})
+        if block_plan.status == "manual":
+            return definition.entry(reason=block_plan.reason, manual=True)
+        resolved = {key: resources.texture(packs, kind, key) for key in block_plan.texture_keys}
+        textures = {key: raw for key, (_, raw) in resolved.items()}
+        path, texture = resolved[block_plan.texture_keys[0]]
     else:
-        _fields(components, {"minecraft:geometry", "minecraft:material_instances"}, "components")
+        _fields(components, {"minecraft:geometry", "minecraft:material_instances", "minecraft:loot"}, "components")
         geometry = components.get("minecraft:geometry")
         if isinstance(geometry, dict):
             geometry = _fields(geometry, {"identifier"}, "geometry fields").get("identifier")
@@ -323,9 +377,11 @@ def _entity(definition, packs, resources):
         material = _fields(materials.get("*"), {"texture", "render_method"}, "material fields")
         _require(material.get("render_method") == "opaque", "only opaque block material is supported")
         texture_key = _string(material.get("texture"), "expected one block texture")
-    path, texture = resources.texture(packs, kind, texture_key)
+    if block_plan is None:
+        path, texture = resources.texture(packs, kind, texture_key)
     data.update(texture=path, names=resources.names(packs, kind, definition.id))
-    return definition.entry(data=data, texture=texture)
+    return definition.entry(data=data, texture_bytes=texture, equipment=equipment, block_plan=block_plan,
+                            textures=textures)
 
 
 def _recipe(definition, entities, allowed):
@@ -356,6 +412,63 @@ def _recipe(definition, entities, allowed):
     return definition.entry(data={"pattern": pattern, "key": ingredients, "result": result.id, "count": count})
 
 
+def _visible_item(entities, allowed, identifier):
+    target = entities.get(identifier)
+    if target is not None and target.pack_uuid in allowed:
+        return target.id, target.data.get("stack_size", 64)
+    return None
+
+
+def _resolve_loot(definitions, entries, entities, visible, resources):
+    # A drop can refer to its owning block item, or to another block with its own loot.
+    # Validate against the provisional registrations, then propagate failed registrations.
+    dependents, failures, tables = defaultdict(list), deque(), set()
+    for index, entry in entries.items():
+        if entry.reason is not None or entry.kind != "block":
+            continue
+        definition = definitions[index]
+        components = definition.body["components"]
+        if "minecraft:loot" not in components:
+            continue
+        packs = visible[entry.pack_uuid]
+        allowed = {pack.uuid for pack in packs}
+        dependencies = set()
+
+        def resolve_item(identifier):
+            target = _visible_item(entities, allowed, identifier)
+            if target is not None:
+                dependencies.add(identifier)
+            return target
+
+        def resolve_table(path):
+            candidates = [pack for pack in packs if pack.kind == "data" and path in pack.files]
+            tables.update((pack.uuid, path) for pack in candidates)
+            _require(len(candidates) <= 1, f"ambiguous loot table: {path}")
+            if candidates:
+                return resources.read(candidates[0], path, read_json)
+            return None
+
+        try:
+            loot = convert_block_loot(components["minecraft:loot"], resolve_table, resolve_item)
+        except InputError as exc:
+            entries[index] = definition.entry(reason=str(exc))
+            failures.append(entry.id)
+        else:
+            entries[index] = replace(entry, loot_json=loot)
+            for identifier in dependencies:
+                dependents[identifier].append(index)
+
+    while failures:
+        identifier = failures.popleft()
+        del entities[identifier]
+        for index in dependents[identifier]:
+            entry = entries[index]
+            if entry.reason is None:
+                entries[index] = definitions[index].entry(reason=f"unresolved item: {identifier}")
+                failures.append(entry.id)
+    return tables
+
+
 def plan_addon(path: str | Path) -> Plan:
     """Read, inventory and validate a local add-on without writing any files."""
     packs = read_addon(path)
@@ -363,23 +476,39 @@ def plan_addon(path: str | Path) -> Plan:
     definitions = [definition for pack in packs for definition in _definitions(pack)]
     duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
                             if d.id is not None and d.pack.kind == "data")
+    visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
     resources = _Resources()
-    entries, entities = {}, {}
-    for index, definition in sorted(enumerate(definitions), key=lambda pair: pair[1].kind == "recipe_shaped"):
+    entries, entities, recipes = {}, {}, []
+    for index, definition in enumerate(definitions):
         pack_uuid = definition.pack.uuid
-        allowed = closures[pack_uuid]
+        recipe = definition.kind.startswith("recipe_")
         try:
             _require(definition.reason is None, definition.reason)
             _require(not issues[pack_uuid], "; ".join(issues[pack_uuid]))
-            _require(duplicate_ids[definition.kind.startswith("recipe_"), definition.id] == 1,
-                     f"duplicate identifier: {definition.id}")
-            if definition.kind == "recipe_shaped":
-                entry = _recipe(definition, entities, allowed)
-            else:
-                linked = [pack for pack in packs if pack.uuid in allowed and pack.kind == "resources"]
-                entry = _entity(definition, linked, resources)
+            _require(duplicate_ids[recipe, definition.id] == 1, f"duplicate identifier: {definition.id}")
+            if recipe:
+                recipes.append(index)
+                continue
+            linked = [pack for pack in visible[pack_uuid] if pack.kind == "resources"]
+            entry = _entity(definition, linked, resources)
+            if entry.reason is None:
                 entities[entry.id] = entry
         except InputError as exc:
             entry = definition.entry(reason=str(exc))
         entries[index] = entry
-    return Plan(packs, tuple(entries[index] for index in range(len(definitions))), issues)
+
+    tables = _resolve_loot(definitions, entries, entities, visible, resources)
+    for index in recipes:
+        definition = definitions[index]
+        allowed = closures[definition.pack.uuid]
+        try:
+            if definition.kind == "recipe_shaped":
+                entry = _recipe(definition, entities, allowed)
+            else:
+                _, payload = convert_recipe(definition.document, lambda id_: _visible_item(entities, allowed, id_))
+                entry = definition.entry(data={}, recipe_json=payload)
+        except InputError as exc:
+            entry = definition.entry(reason=str(exc))
+        entries[index] = entry
+    return Plan(packs, tuple(entries[index] for index, definition in enumerate(definitions)
+                             if (definition.pack.uuid, definition.path) not in tables), issues)

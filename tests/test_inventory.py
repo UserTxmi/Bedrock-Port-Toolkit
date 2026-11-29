@@ -50,6 +50,8 @@ class InspectTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 report = self.inspect(path)
                 self.assertEqual(report, self.inspect(path))
+                self.assertEqual(report["compatibility_totals"], {
+                    "automatic": 3, "manual": 0, "unsupported": 0 if namespace == "claylab" else 4})
                 bp, rp = sorted(report["packs"], key=lambda pack: pack["type"])
                 self.assertEqual([bp["source"], rp["source"]], sources)
                 self.assertEqual([bp["name"], rp["name"]], [label + " data", label + " resources"])
@@ -71,7 +73,7 @@ class InspectTests(unittest.TestCase):
                 self.assertEqual(rejected, {} if namespace == "claylab" else {
                     "pixelkiln:bright": "unsupported components: minecraft:glint",
                     "pixelkiln:marked": "unsupported components: tag:marked",
-                    "pixelkiln:bright_recipe": "unsupported definition type: minecraft:recipe_shapeless",
+                    "pixelkiln:bright_recipe": "unresolved item: pixelkiln:bright",
                     "pixelkiln:marked_recipe": "unresolved recipe item: pixelkiln:marked",
                 })
 
@@ -147,7 +149,7 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(entries["claylab:creature"], {
             "id": "claylab:creature", "type": "client_entity", "source": "Art/Nested/entity/creature.json",
             "pack_uuid": "00000000-0000-4000-8000-000000000102", "status": "unsupported",
-            "reason": "unsupported definition type: minecraft:client_entity",
+            "compatibility": "unsupported", "reason": "unsupported definition type: minecraft:client_entity",
         })
         self.assertEqual({id_ for id_, entry in entries.items() if entry["status"] == "planned"},
                          {"claylab:chip", "claylab:tile", "claylab:tile_recipe"})
