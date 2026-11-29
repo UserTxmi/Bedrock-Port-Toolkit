@@ -29,6 +29,10 @@ class Entry:
         value = {"type": self.kind, "id": self.id, "source": self.source, "pack_uuid": self.pack_uuid}
         if self.reason is None:
             value.update(status="planned", data=self.data)
+            if self.data is not None and self.data.get("menu_category") is not None:
+                value["limitations"] = [
+                    "Emission does not preserve description.menu_category (creative menu category, group, or visibility)."
+                ]
         else:
             value.update(status="unsupported", reason=self.reason)
         return value
