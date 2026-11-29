@@ -53,6 +53,10 @@ def plan_structure(raw, rotation, lookup_block):
         source = decode_mcstructure(raw)
         size = rotate_size(source.size, rotation)
         data.update(source_size=list(source.size), size=list(size))
+        if not source.cells:
+            return {"data": data, "manual": True,
+                    "reason": "Structure has no placed blocks (all cells are omitted); "
+                              "add a block or handle the no-op manually"}
         palette, indices, remap = [], {}, []
         dependencies, failures = {}, []
         unsupported = False
