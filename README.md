@@ -58,6 +58,46 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
 
+## Export models and animations or generate an entity preview
+
+Version 0.5.0 adds opt-in commands; `convert` does not automatically convert
+entities, models, or animations. Use a fresh output directory for each command:
+
+```sh
+python -B -m bedrock_port export-models INPUT MODEL_OUTPUT --id geometry.example
+python -B -m bedrock_port export-animations INPUT CLIP_OUTPUT --id animation.example.move --sample 0 --sample 0.5
+python -B -m bedrock_port generate-entity INPUT PREVIEW_OUTPUT --geometry geometry.example --texture textures/entity/example.png --clip animation.example.move
+```
+
+The standalone exporters write normalized JSON, not textures or a Fabric
+project. `--id` is repeatable; omit it to export all supported entries. The
+stdout report lists provenance, rejections, and unmatched IDs, and no directory
+is created if nothing qualifies. Models preserve supported bone hierarchies,
+pivots, rotations, and modern cuboid box UVs in Java model space. Clips and
+optional repeatable `--sample` poses use Bedrock-local transforms and time in
+seconds. Clips support numeric translation, rotation, and scale with constant
+or linear keyframed tracks. Legacy geometry, meshes, per-face UVs, animation
+controllers, MoLang, custom timing, blending, and events are not translated.
+
+`generate-entity` creates a standalone Minecraft Java 26.3 Fabric project for
+one summonable render-only entity, `bedrock_port_generated:preview`. It needs
+an explicit pack-relative PNG matching the model atlas; `--clip` is optional
+and selects a single supported clip. It uses native Java model parts without an
+extra animation library. It does not convert Bedrock behavior or client entity
+bindings, and generation reports `client_validation: not_run`.
+
+### Validate the Hinge client fixture
+
+Use the [original Hinge resource pack and probe commands](tests/entity_client_assets/README.md).
+The [Ubuntu CI workflow](.github/workflows/ci.yml) warms the disposable Gradle
+home online with the client overlay and runs the measured probe offline in a
+fresh project copy under Xvfb with Mesa software rendering. The probe checks
+registration, three sampled root/tip poses and the tip axis on the native draw
+path, and two ordered texture markers against a no-entity framebuffer control.
+Source checks, exports, and successful builds do not prove rendering or playback.
+This fixture does not establish exact pixel fidelity, Bedrock parity, or
+coverage for third-party add-ons.
+
 ## Convert structures
 
 ```sh

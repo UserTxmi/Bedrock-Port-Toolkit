@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- Add `export-models` and `export-animations` for supported box-UV cuboids and
+  numeric clips, including sampled local poses. These are standalone JSON
+  exports, not automatic entity conversion. Controllers and MoLang are reported
+  as unsupported.
+- Add `generate-entity` for one render-only native Fabric preview with an
+  explicit PNG and optional numeric clip. It does not port Bedrock behavior.
+- Add the [original Hinge client probe](README.md#validate-the-hinge-client-fixture)
+  to CI. It checks registration, sampled animation poses, and directional texture
+  markers in Minecraft Java; it does not establish Bedrock parity or private
+  add-on coverage.
+
 ## 0.4.2
 
 - Emit bounded registry-only custom biomes and exact feature-rule attachments.

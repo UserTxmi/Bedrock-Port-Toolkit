@@ -100,3 +100,45 @@ jobs:
             exit 1
           fi
           python -B -m tests.frontier_probe check "$scratch/evidence"
+      - name: Verify native entity rendering and playback in the Minecraft client
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
+          scratch=$(mktemp -d)
+          python -B -m tests.entity_client_probe build "$scratch/rp"
+          python -B -m bedrock_port generate-entity "$scratch/rp" "$scratch/candidate" \
+            --geometry geometry.hinge_probe --texture textures/entity/hinge.png --clip animation.hinge_probe.slide
+          assets="$PWD/tests/entity_client_assets"
+          entity=bedrock_port_generated:preview
+          # Warm the same client task graph (including Loom assets and probe dependencies)
+          # without launching Minecraft. The actual probe runs offline in a fresh copy.
+          cat > "$scratch/warm-client.gradle" <<'GRADLE'
+          gradle.rootProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.JavaExec).configureEach { task ->
+                  if (task.name != 'runClient') return
+                  task.onlyIf {
+                      task.classpath.files
+                      task.jvmArgumentProviders.each { it.asArguments() }
+                      task.argumentProviders.each { it.asArguments() }
+                      return false
+                  }
+              }
+          }
+          GRADLE
+          if ! ENTITY_PROBE_ASSETS="$assets" ENTITY_PROBE_ID="$entity" ENTITY_PROBE_REPORT="$scratch/warm-unused.json" \
+            gradle --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+              -I "$assets/overlay.gradle" -I "$scratch/warm-client.gradle" \
+              -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true \
+              -Porg.gradle.java.installations.auto-download=false \
+              -Porg.gradle.java.installations.auto-detect=false runClient > "$scratch/warm.log" 2>&1; then
+            tail -n 120 "$scratch/warm.log"
+            exit 1
+          fi
+          if ! LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+            python -B -m tests.entity_client_probe run "$scratch/candidate" "$scratch/evidence" \
+              --cache "$GRADLE_USER_HOME" --entity "$entity"; then
+            if [[ -f "$scratch/evidence/client.log" ]]; then tail -n 120 "$scratch/evidence/client.log"; fi
+            exit 1
+          fi
