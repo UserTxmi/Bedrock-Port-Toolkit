@@ -1,0 +1,18 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:ore_feature": {
+    "description": {
+      "identifier": "dune_survey:emerald_vein"
+    },
+    "count": 8,
+    "replace_rules": [
+      {
+        "places_block": "minecraft:emerald_block",
+        "may_replace": [
+          "minecraft:stone",
+          "minecraft:deepslate"
+        ]
+      }
+    ]
+  }
+}

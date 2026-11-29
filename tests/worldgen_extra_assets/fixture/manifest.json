@@ -1,0 +1,11 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Dune Survey",
+    "description": "Original desert decoration and ore survey",
+    "uuid": "5fae2608-5b04-4123-9724-74580164c459",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 80]
+  },
+  "modules": [{"type": "data", "uuid": "8290a999-994d-47c6-b651-3fc12ae9e679", "version": [1, 0, 0]}]
+}
