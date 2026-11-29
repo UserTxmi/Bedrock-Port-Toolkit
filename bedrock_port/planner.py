@@ -12,6 +12,9 @@ from .reader import InputError, Pack, read_addon, read_json, safe_path
 from .recipe_loot import convert_block_loot, convert_recipe
 from .structure_plan import conflicting_structures, plan_structure, structure_data, structure_identifier
 from .vanilla_items import resolve_vanilla_item
+from .world_features import FeatureTranslation
+from .world_plan import WORLD_KINDS, plan_world, read_world_definition
+from .world_rules import FeatureRulePlan
 
 
 _ID = re.compile(r"[a-z0-9_][a-z0-9_.-]*:[a-z0-9_][a-z0-9_.-]*")
@@ -39,6 +42,8 @@ class Entry:
     manual: bool = False
     limitations: tuple[str, ...] = ()
     structure_nbt: bytes | None = field(default=None, repr=False)
+    world_feature: FeatureTranslation | None = None
+    world_rule: FeatureRulePlan | None = None
 
     @property
     def compatibility(self) -> str:
@@ -60,7 +65,7 @@ class Entry:
                 value["limitations"] = limitations
         else:
             value.update(status="unsupported", reason=self.reason)
-            if self.kind == "structure" and self.data is not None:
+            if (self.kind == "structure" or self.kind in WORLD_KINDS) and self.data is not None:
                 value["data"] = self.data
         return value
 
@@ -150,6 +155,12 @@ class _Definition:
     native_shape: bool = False
 
     @property
+    def is_world(self):
+        folder, sep, _ = self.path.partition("/")
+        return bool(sep and self.pack.kind == "data" and self.path.endswith(".json")
+                    and WORLD_KINDS.get(self.kind) == folder)
+
+    @property
     def is_structure(self):
         return (self.pack.kind == "data" and self.path.startswith("structures/")
                 and self.path.endswith(".mcstructure"))
@@ -179,6 +190,10 @@ def _definitions(pack):
                 definition.id = structure_identifier(path)
             except InputError as exc:
                 definition.reason = str(exc)
+            yield definition
+            continue
+        if sep and pack.kind == "data" and folder in WORLD_KINDS.values() and path.endswith(".json"):
+            read_world_definition(definition, raw, folder)
             yield definition
             continue
         try:
@@ -570,11 +585,14 @@ def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
     closures, issues = _dependencies(packs)
     definitions = [definition for pack in packs for definition in _definitions(pack)]
     duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
-                            if d.id is not None and d.pack.kind == "data" and not d.is_structure)
+                            if d.id is not None and d.pack.kind == "data" and not d.is_structure and not d.is_world)
     visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
     resources = _Resources()
-    entries, entities, recipes, structures = {}, {}, [], []
+    entries, entities, recipes, structures, world = {}, {}, [], [], []
     for index, definition in enumerate(definitions):
+        if definition.is_world:
+            world.append(index)
+            continue
         if definition.is_structure:
             structures.append(index)
             continue
@@ -597,6 +615,7 @@ def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
 
     tables = _resolve_loot(definitions, entries, entities, visible, resources)
     _plan_structures(definitions, structures, entries, closures, issues, rotation)
+    plan_world(definitions, world, entries, closures, issues)
     for index in recipes:
         definition = definitions[index]
         allowed = closures[definition.pack.uuid]

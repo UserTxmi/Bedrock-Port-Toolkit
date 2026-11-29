@@ -49,6 +49,21 @@ class WorldFeatureTests(unittest.TestCase):
             ],
         })
 
+    def test_nested_feature_id_does_not_relax_block_id_validation(self):
+        document = definition("ore_feature", count=3, replace_rules=[{
+            "places_block": "example:crystal", "may_replace": ["stone"],
+        }])
+        body = document["minecraft:ore_feature"]
+        body["description"]["identifier"] = "example:nested/deposit.f"
+        result = translate_feature(document, resolve_block=resolve_block)
+        self.assertEqual((result.identifier, result.status), ("example:nested/deposit.f", "automatic"))
+        body["replace_rules"][0]["places_block"] = "example:nested/crystal"
+        self.assert_refused(document, "unsupported", "replace_rules[0].places_block: invalid Bedrock block identifier")
+        for unsafe in ("example:../deposit", "example:nested//deposit", "example:nested/aux.json"):
+            with self.subTest(unsafe=unsafe):
+                body["description"]["identifier"] = unsafe
+                self.assert_refused(document, "unsupported", "description.identifier must be a custom namespaced feature ID")
+
     def test_ore_minimum_and_default_exposure(self):
         document = definition("ore_feature", count=3, replace_rules=[{
             "places_block": "example:crystal", "may_replace": ["stone"],

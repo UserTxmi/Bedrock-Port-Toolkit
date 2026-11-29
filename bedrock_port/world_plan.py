@@ -1,0 +1,213 @@
+"""Plan the bounded worldgen subset against pack-visible converted registries."""
+from collections import Counter, defaultdict
+from dataclasses import replace
+import re
+
+from .reader import InputError, read_json, safe_path
+from .structure_states import CustomBlockDependency, JavaBlockState, translate_palette_entry
+from .world_features import FeatureTranslation, translate_feature
+from .world_rules import _identifier as _world_identifier, plan_feature_rule
+
+
+WORLD_KINDS = {"world_feature": "features", "feature_rule": "feature_rules", "biome": "biomes"}
+_FOLDERS = {folder: kind for kind, folder in WORLD_KINDS.items()}
+_VERSION = re.compile(r"1\.[0-9]+\.[0-9]+")
+_COMPOUND = {
+    "minecraft:aggregate_feature": "parallel child placement and failure handling",
+    "minecraft:sequence_feature": "ordered child placement and failure handling",
+    "minecraft:weighted_random_feature": "weighted selection and each child feature",
+    "minecraft:scatter_feature": "scatter distribution and its child feature",
+    "minecraft:search_feature": "search bounds, traversal and its child feature",
+    "minecraft:vegetation_patch_feature": "patch surface, ground replacement and vegetation child placement",
+    "minecraft:conditional_list_feature": "conditions, selection order and child features",
+}
+_ORE_LIMITATION = ("Java vein size uses the source count, but vein shape, exposure sampling and "
+                   "seed-level parity are not preserved.")
+# Reviewed same-ID defaults, including the vertical axis of basalt/deepslate.
+# Do not infer equivalence for partial states or lit/unlit Bedrock redstone ore.
+_VANILLA_DEFAULTS = {
+    "minecraft:emerald_block", "minecraft:deepslate_coal_ore", "minecraft:deepslate", "minecraft:basalt",
+}
+
+
+def read_world_definition(definition, raw, folder):
+    """Discover the source ID even when the planner will refuse its definition."""
+    definition.kind = _FOLDERS[folder]
+    try:
+        document = read_json(raw)
+        if not isinstance(document, dict):
+            raise InputError("definition must be an object")
+        keys = [key for key in document if key.startswith("minecraft:")]
+        if len(keys) != 1:
+            raise InputError("expected exactly one minecraft definition type")
+        key, = keys
+        body = document[key]
+        description = body.get("description") if isinstance(body, dict) else None
+        if isinstance(description, dict):
+            try:
+                definition.id = _world_identifier(description.get("identifier"), "invalid worldgen identifier")
+            except ValueError:
+                pass
+        definition.document, definition.body = document, body
+        if ((definition.kind == "biome" and key != "minecraft:biome")
+                or (definition.kind == "feature_rule" and key != "minecraft:feature_rules")):
+            raise InputError(f"unsupported definition type: {key}")
+    except InputError as exc:
+        definition.reason = str(exc)
+
+
+def _data(definition, *, emission="not_planned", attachment="not_planned", **options):
+    data = {"emission": emission, "attachment": attachment, "parity": "not_verified",
+            "native_evidence": {"load": "not_run", "natural_generation": "not_run"}, **options}
+    if definition.document is not None:
+        data["source_type"] = next(key for key in definition.document if key.startswith("minecraft:"))
+    return data
+
+
+def _lookup(registry, identifier, allowed):
+    candidates = registry.get(identifier, ())
+    visible = [entry for entry in candidates if entry.pack_uuid in allowed]
+    if not visible:
+        return None, "not visible through manifest dependencies" if candidates else None
+    if len(visible) != 1:
+        reasons = {entry.reason for entry in visible}
+        return None, (visible[0].reason if len(reasons) == 1 and None not in reasons else "ambiguous registration")
+    entry = visible[0]
+    return (entry, None) if entry.reason is None else (None, entry.reason)
+
+
+def _feature(definition, allowed, blocks, structures):
+    block_problem, template = None, {}
+
+    def resolve_block(name, states):
+        nonlocal block_problem
+        if name.startswith("minecraft:"):
+            if not states and name in _VANILLA_DEFAULTS:
+                return JavaBlockState(name, {})
+            return translate_palette_entry(name, states).state
+        target, problem = _lookup(blocks, name, allowed)
+        if target is None:
+            block_problem = problem
+            return None
+        family = "cube" if target.block_plan is None else target.block_plan.family
+        return translate_palette_entry(name, states, resolve_custom=lambda _: CustomBlockDependency(target.id, family)).state
+
+    def resolve_structure(name, facing):
+        target, problem = _lookup(structures, name, allowed)
+        if target is not None and target.structure_nbt:
+            template["template_candidate"] = target.id
+        elif problem:
+            template["template_dependency_reason"] = problem
+        # NBT and CLI rotation do not certify the worldgen anchor or facing.
+        return None
+
+    result = translate_feature(definition.document, resolve_block=resolve_block, resolve_structure=resolve_structure)
+    key = next(key for key in definition.document if key.startswith("minecraft:"))
+    if (key in _COMPOUND and result.identifier is not None and result.status == "unsupported"
+            and result.reason == f"configured feature type is not translated: {key}"):
+        result = FeatureTranslation(result.identifier, "manual", reason=f"Recreate {_COMPOUND[key]} in Java.")
+    if result.reason:
+        if block_problem:
+            result = replace(result, reason=f"{result.reason} ({block_problem})")
+        return definition.entry(world_feature=result, reason=result.reason, manual=result.status == "manual",
+                                data=_data(definition, **template))
+    limitations = (_ORE_LIMITATION,) if key == "minecraft:ore_feature" else ()
+    return definition.entry(world_feature=result, data=_data(definition, emission="planned"),
+                            manual=bool(limitations), limitations=limitations)
+
+
+def _biome(definition):
+    version = definition.document.get("format_version")
+    if (not isinstance(version, str) or not _VERSION.fullmatch(version) or definition.id is None
+            or definition.id.startswith("minecraft:") or not isinstance(definition.body.get("components"), dict)):
+        return definition.entry(reason="expected a custom minecraft:biome with a supported format and components",
+                                data=_data(definition))
+    return definition.entry(reason="Manually register a Java biome and recreate its climate, terrain, surfaces and tag membership.",
+                            manual=True, data=_data(definition))
+
+
+def _rule(definition, features, allowed):
+    dependency_problem = None
+
+    def resolve_feature(identifier):
+        nonlocal dependency_problem
+        entry, dependency_problem = _lookup(features, identifier, allowed)
+        return entry.id if entry is not None else None
+
+    result = plan_feature_rule(definition.document, resolve_feature)
+    if result.reason is not None:
+        if dependency_problem:
+            result = replace(result, reason=f"{result.reason} ({dependency_problem})")
+        return definition.entry(world_rule=result, reason=result.reason, manual=result.id is not None,
+                                data=_data(definition))
+    return definition.entry(world_rule=result, manual=True, limitations=result.limitations,
+                            data=_data(definition, emission="planned", attachment="planned", feature_id=result.feature_id,
+                                       biome_selector=result.biome_selector,
+                                       generation_step=result.generation_step, dimension=result.dimension))
+
+
+def plan_world(definitions, indices, entries, closures, issues):
+    if not indices:
+        return
+    blocks, structures, features = defaultdict(list), defaultdict(list), defaultdict(list)
+    for index, entry in entries.items():
+        definition = definitions[index]
+        if entry.id is None or definition.pack.kind != "data":
+            continue
+        if entry.kind == "block" and definition.path.startswith("blocks/"):
+            blocks[entry.id].append(entry)
+        elif entry.kind == "structure" and definition.is_structure:
+            structures[entry.id].append(entry)
+
+    duplicate_keys = Counter((definitions[index].kind, definitions[index].id) for index in indices)
+    outputs = {(kind, identifier.replace(":", "/", 1) + ".json"): identifier
+               for kind, identifier in duplicate_keys if identifier is not None and kind != "biome"}
+    conflicts = set()
+    for (kind, path), identifier in outputs.items():
+        # An ID ending in .json can collide with a parent directory of another ID.
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            if parent := outputs.get((kind, path)):
+                conflicts.update(((kind, parent), (kind, identifier)))
+
+    rules, attached = [], set()
+    for index in indices:
+        definition = definitions[index]
+        kind, identifier, uuid = definition.kind, definition.id, definition.pack.uuid
+        reason = "; ".join(issues[uuid]) or definition.reason
+        if not reason and identifier is not None:
+            if duplicate_keys[kind, identifier] > 1:
+                reason = f"duplicate {kind} identifier: {identifier}"
+            elif (kind, identifier) in conflicts:
+                reason = f"conflicting Java {kind} output: {identifier}"
+            elif kind != "biome":
+                namespace, name = identifier.split(":", 1)
+                registry = "feature" if kind == "world_feature" else "placed_feature"
+                try:
+                    safe_path(f"src/generated/main/resources/data/{namespace}/worldgen/{registry}/{name}.json")
+                    if len(name.rsplit("/", 1)[-1] + ".json") > 255:
+                        raise InputError("worldgen output filename is too long")
+                except InputError as exc:
+                    reason = str(exc)
+        if reason:
+            entry = definition.entry(reason=reason, data=_data(definition))
+        elif kind == "world_feature":
+            entry = _feature(definition, closures[uuid], blocks, structures)
+        elif kind == "biome":
+            entry = _biome(definition)
+        else:
+            rules.append(index)
+            continue
+        entries[index] = entry
+        if kind == "world_feature" and identifier is not None:
+            features[identifier].append(entry)
+    for index in rules:
+        definition = definitions[index]
+        entry = _rule(definition, features, closures[definition.pack.uuid])
+        entries[index] = entry
+        if entry.reason is None:
+            attached.add(entry.world_rule.feature_id)
+    for index in indices:
+        entry = entries[index]
+        if entry.kind == "world_feature" and entry.reason is None and entry.id in attached:
+            entries[index] = replace(entry, data={**entry.data, "attachment": "planned"})

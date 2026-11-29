@@ -11,6 +11,7 @@ import re
 from .block_rules import _block_id
 from .reader import InputError, safe_path
 from .structure_states import JavaBlockState
+from .world_rules import _identifier as _feature_identifier
 
 
 BlockResolver = Callable[[str, Mapping[str, object]], JavaBlockState | None]
@@ -231,10 +232,11 @@ def translate_feature(document: object, *, resolve_block: BlockResolver | None =
         body = document[kind]
         _require(isinstance(body, dict), f"{kind} must be an object")
         description = _fields(body.get("description"), {"identifier"}, "description")
-        source_id = description.get("identifier")
-        _require(_block_id(source_id) and not source_id.startswith("minecraft:")
-                 and _resource_id(source_id), "description.identifier must be a custom namespaced feature ID")
-        identifier = source_id
+        try:
+            identifier = _feature_identifier(description.get("identifier"),
+                                             "description.identifier must be a custom namespaced feature ID", placed=True)
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         if kind == "minecraft:ore_feature":
             result = _ore(body, resolve_block)
         elif kind == "minecraft:single_block_feature":

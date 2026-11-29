@@ -131,6 +131,20 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(report["counts"], {"emitted": 3, "planned": 3, "unsupported": 0})
         self.assertTrue((output / "build.gradle").is_file())
 
+    def test_worldgen_inventory_leaves_existing_registrations_unchanged(self):
+        baseline = self.inspect(self.directory)
+        path = self.directory / "Logic/features/nested/vein.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"format_version": "1.13.0", "minecraft:ore_feature": {
+            # A configured feature is a separate Java registry from blocks and items.
+            "description": {"identifier": "claylab:tile"}, "count": 8,
+            "replace_rules": [{"places_block": "claylab:tile", "may_replace": ["minecraft:stone"]}],
+        }}), encoding="utf-8")
+        report = self.inspect(self.directory)
+        self.assertEqual(report["packs"], baseline["packs"])
+        self.assertEqual([row for row in report["entries"] if row["type"] != "world_feature"], baseline["entries"])
+        self.assertEqual(report["compatibility_totals"], {"automatic": 3, "manual": 1, "unsupported": 0})
+
     def test_pack_dependency_version_is_required(self):
         self.change("Logic/manifest.json", lambda value: value["dependencies"][0].update(version=[2, 0, 0]))
         report = self.inspect(self.directory)
