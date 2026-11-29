@@ -155,6 +155,16 @@ def _dependencies(packs):
     return closures, all_issues
 
 
+def _source(pack, path):
+    if pack.source == ".":
+        return path
+    return pack.source + ("" if pack.source.endswith("!") else "/") + path
+
+
+def _is_structure(pack, path):
+    return pack.kind == "data" and path.startswith("structures/") and path.endswith(".mcstructure")
+
+
 @dataclass
 class _Definition:
     pack: Pack
@@ -176,8 +186,7 @@ class _Definition:
 
     @property
     def is_structure(self):
-        return (self.pack.kind == "data" and self.path.startswith("structures/")
-                and self.path.endswith(".mcstructure"))
+        return _is_structure(self.pack, self.path)
 
     def entry(self, **fields):
         return Entry(self.kind, self.id, self.source, self.pack.uuid, **fields)
@@ -195,9 +204,7 @@ def _definitions(pack):
             or (folder == "texts" and path.endswith(".lang"))):
             continue
         expected = _TYPES.get(folder, ()) if sep and pack.kind == "data" else ()
-        source = (pack.source + ("" if pack.source.endswith("!") else "/")
-                  if pack.source != "." else "") + path
-        definition = _Definition(pack, path, source, expected[0] if expected else folder)
+        definition = _Definition(pack, path, _source(pack, path), expected[0] if expected else folder)
         if definition.is_structure:
             definition.kind = "structure"
             try:

@@ -4,6 +4,7 @@ import json
 import sys
 
 from .generator import convert_addon
+from .partial_export import CONSTRAINTS, export_structures
 from .planner import plan_addon
 from .reader import InputError
 
@@ -16,13 +17,24 @@ def main(argv=None):
     convert = commands.add_parser("convert", help="generate a Fabric project from supported content")
     convert.add_argument("input", help="directory or ZIP-based Bedrock archive")
     convert.add_argument("output", help="separate directory for the generated project")
-    for command in (inspect, convert):
+    export = commands.add_parser(
+        "export-structures", help="export standalone Java structure NBT, not a Fabric project",
+        description=" ".join(CONSTRAINTS),
+    )
+    export.add_argument("input", help="original directory or ZIP-based Bedrock archive")
+    export.add_argument("output", help="new directory for standalone templates")
+    for command in (inspect, convert, export):
         command.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), default=0,
                              help="clockwise structure rotation in degrees (default: 0)")
     args = parser.parse_args(argv)
     try:
         plan = plan_addon(args.input, rotation=args.rotation)
-        report = convert_addon(plan, args.input, args.output) if args.command == "convert" else plan.report()
+        if args.command == "export-structures":
+            report = export_structures(plan, args.input, args.output, rotation=args.rotation)
+        elif args.command == "convert":
+            report = convert_addon(plan, args.input, args.output)
+        else:
+            report = plan.report()
     except (InputError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
