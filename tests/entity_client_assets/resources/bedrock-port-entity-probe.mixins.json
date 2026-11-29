@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "bedrockport.entityprobe.mixin",
+  "client": ["ModelDrawObservation"],
+  "injectors": {"defaultRequire": 1}
+}

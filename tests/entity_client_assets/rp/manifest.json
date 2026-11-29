@@ -1,0 +1,5 @@
+{
+  "format_version": 2,
+  "header": {"name": "Hinge Probe", "description": "Original entity validation fixture", "uuid": "910be64a-ef9c-44bd-b9f4-f69ed60fd472", "version": [1, 0, 0], "min_engine_version": [1, 16, 0]},
+  "modules": [{"type": "resources", "uuid": "424180a7-dd27-42fd-99b5-075cab096961", "version": [1, 0, 0]}]
+}

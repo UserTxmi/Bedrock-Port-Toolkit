@@ -1,0 +1,11 @@
+{
+  "format_version": "1.16.0",
+  "minecraft:geometry": [{
+    "description": {"identifier": "geometry.hinge_probe", "texture_width": 64, "texture_height": 32},
+    "bones": [
+      {"name": "stem", "pivot": [1, 8, 0], "cubes": [{"origin": [-5, 2, -3], "size": [8, 8, 2], "uv": [2, 3]}]},
+      {"name": "tip", "parent": "stem", "pivot": [6, 11, 2], "rotation": [0, 0, 36.86989765],
+       "cubes": [{"origin": [6, 11, 0], "size": [6, 4, 2], "uv": [30, 6]}]}
+    ]
+  }]
+}

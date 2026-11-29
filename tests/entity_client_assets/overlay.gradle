@@ -1,0 +1,28 @@
+// Add test-only code to a disposable copy, never to the production source set.
+gradle.rootProject { project ->
+    project.pluginManager.withPlugin('net.fabricmc.fabric-loom') {
+        def assets = new File(System.getenv('ENTITY_PROBE_ASSETS'))
+        def probe = project.sourceSets.create('entityProbe') {
+            java.setSrcDirs([new File(assets, 'java')])
+            resources.setSrcDirs([new File(assets, 'resources')])
+            compileClasspath += project.sourceSets.main.output + project.sourceSets.main.compileClasspath
+            runtimeClasspath += project.sourceSets.main.runtimeClasspath
+        }
+        project.dependencies.add(probe.implementationConfigurationName,
+            project.extensions.getByName('fabricApi').module('fabric-client-gametest-api-v1', '0.167.0+26.3'))
+        project.extensions.getByName('loom').with {
+            mods.create('bedrock_port_entity_probe') { sourceSet probe }
+            runs.named('client') {
+                source probe
+                runDir 'probe-client'
+                ideConfigGenerated false
+                vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4'
+                property 'fabric.client.gametest', 'true'
+                property 'fabric.client.gametest.modid', 'bedrock_port_entity_probe'
+                property 'fabric.client.gametest.testModResourcesPath', new File(assets, 'resources').absolutePath
+                property 'bedrockport.probe.entity', System.getenv('ENTITY_PROBE_ID')
+                property 'bedrockport.probe.report', System.getenv('ENTITY_PROBE_REPORT')
+            }
+        }
+    }
+}
