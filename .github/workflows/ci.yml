@@ -23,12 +23,13 @@ jobs:
         with:
           gradle-version: '9.8.2'
           cache-disabled: true
-      - name: Build and verify both generated fixtures
+      - name: Build and verify generated fixtures
         shell: bash
         run: |
           scratch=$(mktemp -d)
           python -B -m tests.fixtures "$scratch/fixtures"
-          for fixture in 'clay-lab claylab' 'pixel-kiln.mcaddon pixelkiln'; do
+          python -B -m tests.advanced_fixture "$scratch/fixtures"
+          for fixture in 'clay-lab claylab' 'pixel-kiln.mcaddon pixelkiln' 'enamel-works enamelworks'; do
             read -r input namespace <<< "$fixture"
             output="$scratch/$namespace"
             python -B -m bedrock_port convert "$scratch/fixtures/$input" "$output"

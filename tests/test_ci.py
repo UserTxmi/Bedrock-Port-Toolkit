@@ -11,6 +11,13 @@ _REPORT = "build/test-results/gameTest/results.xml"
 _JAR = "build/libs/bedrock-port-generated-1.0.0.jar"
 _NAMES = ("item/claylab/chip", "block/claylab/tile", "recipe_shaped/claylab/tile_recipe")
 _CASES = tuple(f'<testcase name="bedrock_port_gametest:{name}"/>' for name in _NAMES)
+_ADVANCED_NAMES = (
+    "block/enamelworks/tile", "block_pillar/enamelworks/spindle", "item/enamelworks/chip",
+    "item_equipment/enamelworks/stylus", "item_equipment/enamelworks/visor",
+    "recipe_shaped/enamelworks/tile_recipe", "recipe_shapeless/enamelworks/press_tile",
+    "recipe_furnace/enamelworks/fire_tile",
+)
+_ADVANCED_CASES = tuple(f'<testcase name="bedrock_port_gametest:{name}"/>' for name in _ADVANCED_NAMES)
 
 
 class BuildVerificationTests(unittest.TestCase):
@@ -43,19 +50,47 @@ class BuildVerificationTests(unittest.TestCase):
             for name in extra_names:
                 jar.writestr(name, b"")
 
-    def verify(self, error=None, *, namespace="claylab"):
+    def verify(self, error=None, *, namespace="claylab", count=3):
+        before = [path.read_bytes() if path.exists() else None for path in (self.report, self.jar)]
         result = subprocess.run(
             [sys.executable, "-B", "-m", "tools.verify_build", str(self.project), namespace],
             cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True,
         )
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (1, "", f"{error}\n") if error else
-                         (0, f"{namespace}: verified 3 GameTests and the production JAR.\n", ""))
+                         (0, f"{namespace}: verified {count} GameTests and the production JAR.\n", ""))
+        self.assertEqual([path.read_bytes() if path.exists() else None for path in (self.report, self.jar)], before)
 
     def test_valid_report_and_jar_for_each_fixture(self):
         self.verify()
         self.write_report(*(case.replace("claylab", "pixelkiln") for case in reversed(_CASES)))
         self.verify(namespace="pixelkiln")
+
+    def test_advanced_fixture_verifies_eight_games_and_production_jar(self):
+        self.write_report(*reversed(_ADVANCED_CASES), nested=True)
+        self.verify(namespace="enamelworks", count=8)
+
+    def test_advanced_fixture_requires_exact_named_cases(self):
+        for cases in (_ADVANCED_CASES[:-1], (*_ADVANCED_CASES, '<testcase name="other"/>'),
+                      (*_ADVANCED_CASES[:-1], _ADVANCED_CASES[0]),
+                      (*_ADVANCED_CASES[:-1], _ADVANCED_CASES[-1].replace("enamelworks", "pixelkiln"))):
+            with self.subTest(cases=cases):
+                self.write_report(*cases, nested=True)
+                self.verify(f"{_REPORT}: expected exactly the eight GameTests for enamelworks", namespace="enamelworks")
+
+    def test_advanced_fixture_requires_each_case_to_pass(self):
+        for tag in ("failure", "error", "skipped"):
+            with self.subTest(tag=tag):
+                failed = _ADVANCED_CASES[-1].replace("/>", f"><{tag}/></testcase>")
+                self.write_report(*_ADVANCED_CASES[:-1], failed, nested=True)
+                self.verify(f"{_REPORT}: bedrock_port_gametest:{_ADVANCED_NAMES[-1]} did not pass",
+                            namespace="enamelworks")
+
+    def test_advanced_fixture_jar_excludes_gametest_content(self):
+        self.write_report(*_ADVANCED_CASES, nested=True)
+        name = "data/bedrock_port_gametest/test_instance/block_pillar/enamelworks/spindle.json"
+        self.write_jar(name)
+        self.verify(f"{_JAR}: contains GameTest entry {name}", namespace="enamelworks")
 
     def test_nested_fabric_report_passes(self):
         self.write_report(_CASES[1], _CASES[0], _CASES[2], nested=True)

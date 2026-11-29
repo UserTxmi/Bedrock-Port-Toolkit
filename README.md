@@ -12,15 +12,30 @@ python -B -m unittest discover
 ```
 
 `inspect` reads an unpacked add-on or ZIP-based `.mcaddon`/`.mcpack` without
-extracting it. Its JSON inventory marks recognized static items, opaque cubes,
-and local crafting-table shaped recipes as `planned`; other entries include an
-`unsupported` reason. Resource packs are linked by manifest UUID and version.
-Unreadable or invalid inputs exit with an error. `convert` writes a Fabric
-project to a separate directory and reports the inventory, emitted IDs, and
-counts of planned, emitted, and unsupported entries. It does not run Gradle.
+extracting it. Its JSON inventory classifies entries as `automatic`, `manual`, or
+`unsupported` in the `compatibility` field and counts them in
+`compatibility_totals`. The older `status` field still uses `planned` for
+convertible entries and `unsupported` for all others, with a reason. Resource
+packs are linked by manifest UUID and version. Invalid or unreadable inputs
+exit with an error. `convert` writes a Fabric project to a separate directory
+and reports the inventory, emitted IDs, and counts. It does not run Gradle.
+
+Version 0.2.0 adds automatic conversion for recognized full-block pillars with
+X/Y/Z placement and side/end textures; equipment properties such as durability,
+main-hand attack bonuses, handheld models, and player armor slots; shapeless
+crafting and regular furnace smelting; and simple block loot with item drops.
+
+- Stair, slab, and wall traits alone are `manual`: confirm geometry, collision,
+  waterlogging, and behavior such as corners, merging, or connections.
+- Armor slot mapping does not preserve worn visuals. Nonzero protection is
+  `manual` because the damage reduction formulas differ. Custom mining and
+  combat behavior need manual Java rules.
+- Block loot supports fixed or ranged pool rolls, weighted item entries, and
+  a fixed `set_count`. Loot outside this subset, including conditions and nested
+  tables, is `unsupported`; recreate it manually.
 
 With Java 25 and Gradle 9.8.2 installed, run these commands from the checkout
-root to validate both fixtures:
+root to validate all three original fixtures:
 
 ```sh
 python -B -m tests.fixtures output/fixtures
@@ -30,15 +45,20 @@ python -B -m tools.verify_build output/claylab claylab
 python -B -m bedrock_port convert output/fixtures/pixel-kiln.mcaddon output/pixelkiln
 gradle -p output/pixelkiln build runGameTest
 python -B -m tools.verify_build output/pixelkiln pixelkiln
+python -B -m tests.advanced_fixture output/fixtures
+python -B -m bedrock_port convert output/fixtures/enamel-works output/enamelworks
+gradle -p output/enamelworks build runGameTest
+python -B -m tools.verify_build output/enamelworks enamelworks
 ```
 
-Local validation verified two Minecraft 26.3 mod JARs and six server GameTests
-(three per fixture: item, block, and shaped recipe). Each project writes its JAR
-to `build/libs/` and its XML report to `build/test-results/gameTest/results.xml`.
-For manual client testing, run `gradle -p output/claylab runClient` or
-`gradle -p output/pixelkiln runClient`. Visual testing was not performed. The
-converter reports but does not preserve Bedrock creative menu category, group,
-or visibility metadata.
+The verifier requires exactly three passing server GameTests each for Clay Lab
+and Pixel Kiln and eight for Enamel Works. It also checks each Minecraft 26.3
+production JAR for GameTest leakage. Projects write JARs to `build/libs/` and
+reports to `build/test-results/gameTest/results.xml`. For manual client testing,
+run `gradle -p output/enamelworks runClient` (substitute either other project
+as needed). Passing server tests does not validate visuals. The converter
+reports but does not preserve Bedrock creative menu category, group, or
+visibility metadata.
 
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records

@@ -24,15 +24,26 @@ def verify_report(project, namespace):
     expected = {f"{GAMETEST_MOD_ID}:item/{namespace}/chip",
                 f"{GAMETEST_MOD_ID}:block/{namespace}/tile",
                 f"{GAMETEST_MOD_ID}:recipe_shaped/{namespace}/tile_recipe"}
+    description = "the item, block, and recipe GameTests"
+    if namespace == "enamelworks":
+        expected.update(f"{GAMETEST_MOD_ID}:{kind}/{namespace}/{name}" for kind, name in (
+            ("block_pillar", "spindle"),
+            ("item_equipment", "stylus"),
+            ("item_equipment", "visor"),
+            ("recipe_shapeless", "press_tile"),
+            ("recipe_furnace", "fire_tile"),
+        ))
+        description = "the eight GameTests"
     # Fabric nests a timed suite under a singular testsuite root.
     cases = report.findall("testcase") if report.tag == "testsuite" else []
     if report.tag in ("testsuite", "testsuites"):
         cases.extend(report.findall("testsuite/testcase"))
     if len(cases) != len(expected) or {case.get("name") for case in cases} != expected:
-        raise ValueError(f"{_REPORT}: expected exactly the item, block, and recipe GameTests for {namespace}")
+        raise ValueError(f"{_REPORT}: expected exactly {description} for {namespace}")
     for case in cases:
         if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
             raise ValueError(f"{_REPORT}: {case.get('name')} did not pass")
+    return len(expected)
 
 
 def verify_jar(project):
@@ -55,14 +66,14 @@ def verify_jar(project):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="built fixture project directory")
-    parser.add_argument("namespace", help="fixture namespace (claylab or pixelkiln)")
+    parser.add_argument("namespace", help="fixture namespace (claylab, pixelkiln, or enamelworks)")
     args = parser.parse_args()
     try:
-        verify_report(args.project, args.namespace)
+        count = verify_report(args.project, args.namespace)
         verify_jar(args.project)
     except (OSError, ValueError) as error:
         sys.exit(str(error))
-    print(f"{args.namespace}: verified 3 GameTests and the production JAR.")
+    print(f"{args.namespace}: verified {count} GameTests and the production JAR.")
 
 
 if __name__ == "__main__":
