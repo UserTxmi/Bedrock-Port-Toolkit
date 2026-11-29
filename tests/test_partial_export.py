@@ -62,8 +62,10 @@ class PartialExportTests(unittest.TestCase):
                 for file in output.rglob("*") if file.is_file()}
 
     def test_only_closed_vanilla_templates_escape_whole_pack_blockers(self):
-        safe, _ = self.pack(100)
-        safe["manifest.json"]["dependencies"] = [{"module_name": "@minecraft/server", "version": "2.0.0"}]
+        safe, safe_resources = self.pack(100)
+        safe["manifest.json"]["dependencies"].append({"module_name": "@minecraft/server", "version": "2.0.0"})
+        safe_resources["manifest.json"]["dependencies"] = [{"uuid": _uuid(100), "version": [1, 0, 0]}]
+        safe_resources["structures/lab/resource_only.mcstructure"] = self.stone
         safe["structures/lab/nested/stone.mcstructure"] = self.stone
         safe["structures/lab/missing.mcstructure"] = encode_structure(
             (1, 1, 2), [_STONE, ("lab:script_created", {})], {(0, 0, 1): 0})
@@ -86,10 +88,10 @@ class PartialExportTests(unittest.TestCase):
         clean, _ = self.pack(400, script=False)
         del clean["manifest.json"]["dependencies"]
         clean["structures/lab/clean.mcstructure"] = self.stone
-        # Make the custom block genuinely resolvable in the linked pack's declarative diagnosis.
+        # Keep the mixed palette's custom ID genuinely resolvable in the declarative diagnosis.
         for name in ("items/minerals/chip.json", "blocks/tile.json", "recipes/tile.json"):
             del safe[name], wrong_version[name], clean[name]
-        self.archive({"Safe": safe, "Wrong": wrong_version, "Studio": resources,
+        self.archive({"Safe": safe, "SafeStudio": safe_resources, "Wrong": wrong_version, "Studio": resources,
                       "Mixed": mixed, "MixedStudio": mixed_resources, "Clean": clean})
 
         inventory = self.cli("inspect", "--rotation", 90)
@@ -107,23 +109,34 @@ class PartialExportTests(unittest.TestCase):
                 {"pack_uuid": _uuid(100), "reason": _SCRIPT},
                 {"pack_uuid": _uuid(100), "reason": "unsupported module dependency: @minecraft/server"},
             ]})
-        self.assertEqual(report["selected"], [{
+        safe_endpoint = {"uuid": _uuid(100), "source": "Safe.mcpack!", "type": "data", "version": [1, 0, 0]}
+        studio_endpoint = {"uuid": _uuid(102), "source": "SafeStudio.mcpack!", "type": "resources", "version": [1, 0, 0]}
+        selected = {row["id"]: row for row in report["selected"]}
+        self.assertEqual(set(selected), {"lab:nested/stone", "lab:linked"})
+        self.assertEqual(selected["lab:nested/stone"], {
             "type": "structure", "id": "lab:nested/stone", "source": "Safe.mcpack!structures/lab/nested/stone.mcstructure",
             "pack_uuid": _uuid(100), "source_sha256": hashlib.sha256(self.stone).hexdigest(), "output": _PATH,
+            "manifest_dependencies": [{"from": safe_endpoint, "to": studio_endpoint},
+                                      {"from": studio_endpoint, "to": safe_endpoint}],
             "data": {"source_size": [1, 1, 2], "size": [2, 1, 1], "rotation": 90, "nbt": "encoded",
                      "fidelity": "not_verified", "worldgen": "out_of_scope",
                      "dependencies": [{"id": "minecraft:stone", "java_id": "minecraft:stone", "status": "automatic"}]},
+        })
+        self.assertEqual(selected["lab:linked"]["manifest_dependencies"], [{
+            "from": {"uuid": _uuid(300), "source": "Mixed.mcpack!", "type": "data", "version": [1, 0, 0]},
+            "to": {"uuid": _uuid(302), "source": "MixedStudio.mcpack!", "type": "resources", "version": [1, 0, 0]},
         }])
         rejected = {row["source"]: row["reason"] for row in report["rejected"]}
-        self.assertEqual(set(rejected), {row["source"] for row in inventory["entries"]} - {report["selected"][0]["source"]})
+        self.assertEqual(set(rejected), {row["source"] for row in inventory["entries"]} -
+                         {row["source"] for row in selected.values()})
         for path, reason in {
             "Safe.mcpack!structures/lab/missing.mcstructure": "block_palette[1]: lab:script_created: non-vanilla block dependency",
             "Safe.mcpack!structures/lab/unknown.mcstructure": "block_palette[0]: minecraft:unknown_block: no verified vanilla block rule",
             "Safe.mcpack!structures/lab/malformed.mcstructure": "truncated NBT",
             "Safe.mcpack!structures/lab/collides.mcstructure": "conflicting Java structure output: lab:collides",
             "Wrong.mcpack!structures/lab/wrong_version.mcstructure": f"unresolved pack dependency: {_uuid(202)} @ 2.0.0",
-            "Mixed.mcpack!structures/lab/linked.mcstructure": "manifest UUID dependencies are outside the standalone export scope",
-            "Mixed.mcpack!structures/lab/mixed.mcstructure": "manifest UUID dependencies are outside the standalone export scope",
+            "Mixed.mcpack!structures/lab/mixed.mcstructure": "block_palette[1]: lab:tile: non-vanilla block dependency",
+            "SafeStudio.mcpack!structures/lab/resource_only.mcstructure": "only standalone behavior-pack structures are exported",
             "Clean.mcpack!structures/lab/clean.mcstructure": "source pack has no recognized script blocker",
             "Safe.mcpack!features/ore.json": "only standalone behavior-pack structures are exported",
             "Safe.mcpack!scripts/main.js": "only standalone behavior-pack structures are exported",
@@ -133,7 +146,8 @@ class PartialExportTests(unittest.TestCase):
         rows = {row["id"]: row for row in inventory["entries"]}
         self.assertEqual(rows["lab:mixed"]["individual_eligibility"]["status"], "eligible")
         files = self.snapshot(self.output)
-        self.assertEqual(set(files), {_PATH})
+        self.assertEqual(set(files), {_PATH, "src/generated/main/resources/data/lab/structure/linked.nbt"})
+        self.assertEqual(files[_PATH], files[selected["lab:linked"]["output"]])
         nbt = _read_java(files[_PATH])
         self.assertEqual((nbt["size"], nbt["palette"], nbt["blocks"], nbt["entities"]),
                          ([2, 1, 1], [{"id": "minecraft:stone"}], [{"pos": [0, 0, 0], "state": 0}], []))
@@ -151,6 +165,63 @@ class PartialExportTests(unittest.TestCase):
         template, = (row for row in report["rejected"] if row["type"] == "structure")
         self.assertEqual(template["reason"], f"unsupported module dependency: @fixture/unknown; "
                                              f"unresolved pack dependency: {_uuid(102)} @ 1.0.0")
+
+    def test_companion_must_be_unique_pure_and_closed(self):
+        def check(case, mutate, reason, *, invalid_input=False):
+            with self.subTest(case=case):
+                pack, companion = self.pack(100)
+                pack["structures/lab/nested/stone.mcstructure"] = self.stone
+                packs = {"Gameplay": pack, "Studio": companion}
+                mutate(packs, companion["manifest.json"])
+                self.archive(packs)
+                if invalid_input:
+                    self.cli("export-structures", self.output, error=reason)
+                else:
+                    report = self.cli("export-structures", self.output)
+                    template, = (row for row in report["rejected"] if row["id"] == "lab:nested/stone")
+                    self.assertEqual((report["status"], report["selected"], template["reason"]),
+                                     ("no_artifacts", [], reason))
+                self.assertFalse(self.output.exists())
+
+        check("duplicate UUID", lambda packs, _: packs.update(Clone=packs["Studio"]),
+              f"duplicate pack UUID: {_uuid(102)}", invalid_input=True)
+        check("not a resource pack", lambda _, doc: doc["modules"][0].update(type="data"),
+              f"Studio.mcpack!: expected a pure resource-pack companion for {_uuid(102)}")
+        check("impure resource pack", lambda _, doc: doc["modules"].append({"type": "script"}),
+              f"Studio.mcpack!: expected a pure resource-pack companion for {_uuid(102)} (unsupported manifest module: script)")
+        check("unknown companion dependency", lambda _, doc: doc.update(dependencies=[
+            {"module_name": "@fixture/unknown", "version": "1.0.0"},
+        ]), "unsupported module dependency: @fixture/unknown")
+        check("wrong backlink version", lambda _, doc: doc.update(dependencies=[
+            {"uuid": _uuid(100), "version": [2, 0, 0]},
+        ]), f"unresolved pack dependency: {_uuid(100)} @ 2.0.0")
+
+        def transitive(packs, doc, version):
+            _, third = self.pack(200)
+            packs["Third"] = third
+            doc["dependencies"] = [{"uuid": _uuid(202), "version": version}]
+
+        check("wrong transitive version", lambda packs, doc: transitive(packs, doc, [2, 0, 0]),
+              f"unresolved pack dependency: {_uuid(202)} @ 2.0.0")
+        check("exact but not a backlink", lambda packs, doc: transitive(packs, doc, [1, 0, 0]),
+              f"Studio.mcpack!: companion UUID dependencies must be empty or an exact backlink to {_uuid(100)}")
+
+        def transitive_unknown(packs, doc):
+            transitive(packs, doc, [1, 0, 0])
+            packs["Third"]["manifest.json"]["dependencies"] = [
+                {"module_name": "@fixture/transitive", "version": "1.0.0"},
+            ]
+
+        check("unknown dependency of a transitive target", transitive_unknown,
+              "unsupported module dependency: @fixture/transitive")
+
+        def extra_companion(packs, _):
+            _, third = self.pack(200)
+            packs["Third"] = third
+            packs["Gameplay"]["manifest.json"]["dependencies"].append({"uuid": _uuid(202), "version": [1, 0, 0]})
+
+        check("multiple exact companions", extra_companion,
+              "Gameplay.mcpack!: expected at most one resource-pack companion UUID dependency")
 
     def test_default_and_partial_output_cannot_overwrite_each_other(self):
         pack, _ = self.pack(100)
@@ -171,7 +242,9 @@ class PartialExportTests(unittest.TestCase):
         self.assertEqual(self.cli("convert", project), normal)
         self.assertEqual(self.snapshot(project), before)
 
-        self.cli("export-structures", self.output)
+        standalone = self.cli("export-structures", self.output)
+        selected, = standalone["selected"]
+        self.assertEqual(selected["manifest_dependencies"], [])
         before = self.snapshot(self.output)
         self.cli("export-structures", self.output, error="structure export requires a new output directory")
         self.cli("convert", self.output, error=f"unowned output file: {_PATH!r}")
