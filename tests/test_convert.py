@@ -13,6 +13,10 @@ from tests.fixtures import build
 GENERATED = "src/generated/main"
 RESOURCES = f"{GENERATED}/resources"
 JAVA = f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"
+GAMETEST = "src/generated/gametest"
+GAMETEST_JAVA = f"{GAMETEST}/java/bedrockport/gametest/GeneratedGameTests.java"
+GAMETEST_RESOURCES = f"{GAMETEST}/resources"
+INSTANCES = f"{GAMETEST_RESOURCES}/data/bedrock_port_gametest/test_instance"
 LEDGER = ".bedrock-port-generated.json"
 
 
@@ -88,6 +92,9 @@ class ConvertTests(unittest.TestCase):
                             original = pack.read(f"textures/art/{name}.png")
                     self.assertEqual(texture, original)
                 self.assertEqual(set(snapshot(out)), {LEDGER, "settings.gradle", "build.gradle", JAVA,
+                    GAMETEST_JAVA, f"{GAMETEST_RESOURCES}/fabric.mod.json",
+                    f"{INSTANCES}/item/{namespace}/chip.json", f"{INSTANCES}/block/{namespace}/tile.json",
+                    f"{INSTANCES}/recipe_shaped/{namespace}/tile_recipe.json",
                     f"{RESOURCES}/fabric.mod.json", *(f"{RESOURCES}/{resource}" for resource in (
                         f"{data}/recipe/tile_recipe.json", f"{data}/loot_table/blocks/tile.json",
                         f"{assets}/lang/en_us.json", f"{assets}/blockstates/tile.json",
@@ -101,6 +108,32 @@ class ConvertTests(unittest.TestCase):
                 self.assertIn("item.registerBlocks(Item.BY_BLOCK, item);", java)
                 self.assertEqual(read("fabric.mod.json")["entrypoints"]["main"],
                                  ["bedrockport.generated.GeneratedMod"])
+
+    def test_build_configures_separate_server_gametests(self):
+        self.convert(self.directory, self.output)
+        gradle = (self.output / "build.gradle").read_text(encoding="utf-8")
+        self.assertIn("""fabricApi.configureTests {
+    createSourceSet = true
+    modId = 'bedrock_port_gametest'
+    enableClientGameTests = false
+}""", gradle)
+        self.assertIn("""sourceSets.main {
+    java.srcDir 'src/generated/main/java'
+    resources.srcDir 'src/generated/main/resources'
+}""", gradle)
+        self.assertIn("""    gametest {
+        java.setSrcDirs(['src/generated/gametest/java'])
+        resources.setSrcDirs(['src/generated/gametest/resources'])
+    }""", gradle)
+        self.assertIn("bedrock_port_generated { sourceSet sourceSets.main }", gradle)
+        self.assertIn("    runs {\n        gameTest {", gradle)
+        self.assertIn("systemProperties.put('fabric-api.gametest.filter', 'bedrock_port_gametest:*')", gradle)
+        self.assertIn("systemProperties.put('fabric-api.gametest.report-file',\n"
+                      "                    layout.buildDirectory.file('test-results/gameTest/results.xml')"
+                      ".map { it.asFile.absolutePath })", gradle)
+        self.assertIn("exclude group: 'net.fabricmc.fabric-api', module: 'fabric-client-gametest-api-v1'", gradle)
+        self.assertIn("exclude group: 'net.fabricmc.fabric-api', module: 'fabric-gametest-api-v1'", gradle)
+        self.assertIn("gametestRuntimeOnly fabricApi.module('fabric-gametest-api-v1', fabricApiVersion)", gradle)
 
     def test_regeneration_is_deterministic_and_removes_only_stale_owned_files(self):
         report = self.convert(self.directory, self.output)
@@ -119,6 +152,10 @@ class ConvertTests(unittest.TestCase):
         after = snapshot(self.output)
         self.assertNotIn(f"{RESOURCES}/assets/claylab/textures/block/tile.png", after)
         self.assertNotIn(f"{RESOURCES}/data/claylab/recipe/tile_recipe.json", after)
+        self.assertNotIn(f"{INSTANCES}/block/claylab/tile.json", after)
+        self.assertNotIn(f"{INSTANCES}/recipe_shaped/claylab/tile_recipe.json", after)
+        self.assertIn(f"{INSTANCES}/item/claylab/chip.json", after)
+        self.assertNotIn(b"claylab:tile", after[GAMETEST_JAVA])
         for path in manual:
             self.assertEqual(path.read_bytes(), b"manual\n")
 
@@ -138,12 +175,16 @@ class ConvertTests(unittest.TestCase):
 
     def test_rejects_unsafe_manifest_and_unowned_generated_resources(self):
         self.convert(self.directory, self.output)
-        unowned = self.output / RESOURCES / "unexpected.txt"
-        unowned.write_bytes(b"not managed\n")
-        original = snapshot(self.output)
-        self.reject(self.directory, self.output, f"unowned output file: '{RESOURCES}/unexpected.txt'")
-        self.assertEqual(snapshot(self.output), original)
-        unowned.unlink()
+        for root in (RESOURCES, f"{GAMETEST}/java", GAMETEST_RESOURCES):
+            with self.subTest(root=root):
+                relative = f"{root}/unexpected.txt"
+                unowned = self.output / relative
+                unowned.parent.mkdir(parents=True, exist_ok=True)
+                unowned.write_bytes(b"not managed\n")
+                original = snapshot(self.output)
+                self.reject(self.directory, self.output, f"unowned output file: '{relative}'")
+                self.assertEqual(snapshot(self.output), original)
+                unowned.unlink()
         ledger = self.output / LEDGER
         original_manifest = json.loads(ledger.read_bytes())
         manual = self.output / "src/main/resources/custom.txt"

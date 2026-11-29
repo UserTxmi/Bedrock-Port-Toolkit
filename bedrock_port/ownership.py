@@ -6,13 +6,15 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
+from .gametest import GAMETEST_ROOT
 from .reader import InputError, _linked, read_json, safe_path
 
 
 GENERATED = "src/generated/main"
 _LEDGER = ".bedrock-port-generated.json"
 _MANUAL = ("src/main/java", "src/main/resources")
-_GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources")
+_GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
+                    f"{GAMETEST_ROOT}/java", f"{GAMETEST_ROOT}/resources")
 
 
 def _managed(path):

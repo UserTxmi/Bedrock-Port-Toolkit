@@ -1,6 +1,7 @@
 """Render the planner's supported subset as a standalone Fabric project."""
 import json
 
+from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT, gametest_files
 from .ownership import GENERATED, write_project
 
 
@@ -8,6 +9,7 @@ _SETTINGS = """\
 pluginManagement {
     repositories {
         maven { url = 'https://maven.fabricmc.net/' }
+        mavenCentral()
         gradlePluginPortal()
     }
 }
@@ -27,19 +29,50 @@ repositories {{
     mavenCentral()
 }}
 
-dependencies {{
-    minecraft 'com.mojang:minecraft:26.3'
-    implementation 'net.fabricmc:fabric-loader:0.20.1'
-    implementation 'net.fabricmc.fabric-api:fabric-api:0.167.0+26.3'
-}}
-
 java {{
     toolchain.languageVersion = JavaLanguageVersion.of(25)
+}}
+
+fabricApi.configureTests {{
+    createSourceSet = true
+    modId = '{GAMETEST_MOD_ID}'
+    enableClientGameTests = false
 }}
 
 sourceSets.main {{
     java.srcDir '{GENERATED}/java'
     resources.srcDir '{GENERATED}/resources'
+}}
+
+sourceSets {{
+    gametest {{
+        java.setSrcDirs(['{GAMETEST_ROOT}/java'])
+        resources.setSrcDirs(['{GAMETEST_ROOT}/resources'])
+    }}
+}}
+
+loom {{
+    mods {{
+        bedrock_port_generated {{ sourceSet sourceSets.main }}
+    }}
+    runs {{
+        gameTest {{
+            systemProperties.put('fabric-api.gametest.filter', '{GAMETEST_MOD_ID}:*')
+            systemProperties.put('fabric-api.gametest.report-file',
+                    layout.buildDirectory.file('test-results/gameTest/results.xml').map {{ it.asFile.absolutePath }})
+        }}
+    }}
+}}
+
+def fabricApiVersion = '0.167.0+26.3'
+dependencies {{
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation("net.fabricmc.fabric-api:fabric-api:${{fabricApiVersion}}") {{
+        exclude group: 'net.fabricmc.fabric-api', module: 'fabric-client-gametest-api-v1'
+        exclude group: 'net.fabricmc.fabric-api', module: 'fabric-gametest-api-v1'
+    }}
+    gametestRuntimeOnly fabricApi.module('fabric-gametest-api-v1', fabricApiVersion)
 }}
 """
 
@@ -139,7 +172,9 @@ def _project_files(entries):
 def convert_addon(plan, source, output):
     """Render the complete plan before writing and report only successful emissions."""
     planned = plan.planned
-    write_project(source, output, _project_files(planned))
+    files = _project_files(planned)
+    files.update(gametest_files(plan))
+    write_project(source, output, files)
     return {"inventory": plan.report(),
             "counts": {"planned": len(planned), "emitted": len(planned),
                        "unsupported": len(plan.entries) - len(planned)},
