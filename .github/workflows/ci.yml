@@ -36,3 +36,16 @@ jobs:
             gradle -p "$output" build runGameTest
             python -B -m tools.verify_build "$output" "$namespace"
           done
+      - name: Verify Structure Lab at 0 and 90 degrees
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.structure_fixture "$scratch/fixtures"
+          for rotation in 0 90; do
+            output="$scratch/structure-$rotation"
+            overlay="$scratch/oracle-$rotation"
+            python -B -m bedrock_port convert "$scratch/fixtures/structure-lab" "$output" --rotation "$rotation"
+            python -B -m tests.structure_oracle "$output" "$overlay" "$rotation"
+            gradle -p "$output" -I "$overlay/overlay.gradle" build runGameTest
+            python -B -m tools.verify_structure_build "$output"
+          done

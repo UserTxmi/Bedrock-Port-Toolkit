@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Batch-convert supported Bedrock `.mcstructure` files to native Java templates,
+  with quarter-turn rotation and compatibility reasons for files not emitted.
+- CI checks Structure Lab at 0° and 90° with an independent Java oracle and
+  verifies that test resources stay out of production JARs. The checks cover
+  fixture placement and selected states, not general fidelity or worldgen.
+- Compare automatic coverage and conversion time against v0.2.0 on the same
+  input with the [README command](README.md#compare-conversion-coverage-and-time).
+
 ## 0.2.0
 
 - Added conversion for recognized oriented pillars, supported equipment

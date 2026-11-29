@@ -41,8 +41,49 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
 
+## Convert structures
+
+```sh
+python -m bedrock_port inspect INPUT --rotation 90
+python -m bedrock_port convert INPUT OUTPUT --rotation 90
+```
+
+Version 0.3.0 batch-converts supported `.mcstructure` files under behavior-pack
+`structures/NAMESPACE/` to native Java NBT templates. Rotation is clockwise
+when viewed from above: `0` (default), `90`, `180`, or `270` degrees. Both
+coordinates and supported axis/facing states are rotated before emission.
+
+The converter supports format-1 structures with a primary block layer and an
+empty secondary layer. It preserves explicit air and omitted cells. Palette
+rules cover selected vanilla blocks (such as stone, bone blocks, and carved
+pumpkins) and pack-visible converted custom cubes and pillars. Missing
+dependencies and unrecognized states require manual work. Malformed NBT,
+populated secondary layers, entities, and block-entity data are not converted.
+Check the report for each entry's reason.
+
+NBT emission is not proof of placement. Generated server GameTests check that
+Minecraft loads and places eligible templates (at most 16 blocks per axis).
+The independent Structure Lab oracle also checks specific coordinates, block
+states, and air versus omitted cells. These checks do not establish fidelity
+for arbitrary templates. Natural world generation is out of scope.
+
+### Compare conversion coverage and time
+
+From this checkout, supply trusted local source trees for v0.2.0 and the candidate:
+
+```sh
+python -B -m tools.compare_versions ADDON --baseline OLD_DIR --baseline-id v0.2.0 --candidate NEW_DIR --candidate-id COMMIT --runs 3
+```
+
+The JSON reports automatic, manual, unsupported, and emitted counts on the same
+input and denominator, both overall and for structures. Missing entries count
+as unsupported. It also reports the change in automatic coverage in percentage
+points and median elapsed conversion time, excluding Gradle and Minecraft.
+
+## Validate original fixtures
+
 With Java 25 and Gradle 9.8.2 installed, run these commands from the checkout
-root to validate all three original fixtures:
+root to validate the original content fixtures:
 
 ```sh
 python -B -m tests.fixtures output/fixtures
@@ -66,6 +107,24 @@ run `gradle -p output/enamelworks runClient` (substitute either other project
 as needed). Passing server tests does not validate visuals. The converter
 reports but does not preserve Bedrock creative menu category, group, or
 visibility metadata.
+
+To validate Structure Lab in fresh output directories at both CI rotations:
+
+```sh
+python -B -m tests.structure_fixture output/structure-input
+for rotation in 0 90; do
+  project="output/structure-$rotation"
+  overlay="output/oracle-$rotation"
+  python -B -m bedrock_port convert output/structure-input/structure-lab "$project" --rotation "$rotation"
+  python -B -m tests.structure_oracle "$project" "$overlay" "$rotation"
+  gradle -p "$project" -I "$overlay/overlay.gradle" build runGameTest
+  python -B -m tools.verify_structure_build "$project"
+done
+```
+
+For each rotation the verifier requires exactly two passing placement tests and
+two passing oracle tests. The production JAR must contain only the two expected
+structure templates, with no test mod, oracle, or test arena.
 
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records
