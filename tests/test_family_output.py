@@ -113,7 +113,7 @@ class FamilyOutputTests(unittest.TestCase):
 
     def test_custom_drops_are_compared_without_self_drop_fallback(self):
         drop = {"type": "minecraft:item", "name": "workshop:chip",
-                "functions": [{"function": "minecraft:set_count", "count": 3}]}
+                "modifier": {"type": "minecraft:set_count", "count": 3}}
         fixed = {"type": "minecraft:block", "pools": [{"rolls": 2, "entries": [drop]}]}
         random = {"type": "minecraft:block", "pools": [{"rolls": {"type": "minecraft:uniform", "min": 0, "max": 2},
                                                        "entries": [drop]}]}

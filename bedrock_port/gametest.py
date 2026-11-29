@@ -52,7 +52,7 @@ def _drop_expectation(loot):
             rolls = rolls["min"]
         if not rolls:
             continue
-        outcomes = {(row["name"], next((fn["count"] for fn in row.get("functions", ())), 1))
+        outcomes = {(row["name"], row["modifier"]["count"] if "modifier" in row else 1)
                     for row in pool["entries"]}
         if len(outcomes) != 1:
             return "null"

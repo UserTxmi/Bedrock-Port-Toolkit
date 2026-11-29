@@ -137,8 +137,8 @@ def _loot_entry(source, resolve_item, label):
             kind = function.get("function")
             _require(kind == "set_count", f"unsupported {label} function: {kind!r}")
             _fields(function, {"function", "count"}, f"{label} function")
-            entry["functions"] = [{"function": "minecraft:set_count",
-                                   "count": _count(function.get("count"), limit, label)}]
+            entry["modifier"] = {"type": "minecraft:set_count",
+                                 "count": _count(function.get("count"), limit, label)}
     return entry
 
 

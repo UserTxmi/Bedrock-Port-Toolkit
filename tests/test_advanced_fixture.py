@@ -125,6 +125,6 @@ class AdvancedFixtureTests(unittest.TestCase):
         self.assertEqual(convert_block_loot(reference, lambda path: read_json(bp.files[path]), items.get), {
             "type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{
                 "type": "minecraft:item", "name": "enamelworks:chip",
-                "functions": [{"function": "minecraft:set_count", "count": 3}],
+                "modifier": {"type": "minecraft:set_count", "count": 3},
             }]}],
         })

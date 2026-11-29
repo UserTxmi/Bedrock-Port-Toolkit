@@ -86,8 +86,8 @@ class FamilyPlanTests(unittest.TestCase):
         self.assertEqual(plan["fire_tile"].recipe_json, {"type": "minecraft:smelting", "ingredient": "enamelworks:chip",
                          "result": {"id": "enamelworks:tile", "count": 1}, "experience": 0.0, "cookingtime": 200})
         self.assertEqual(plan["tile"].loot_json, {"type": "minecraft:block", "pools": [{"rolls": 1, "entries": [{
-            "type": "minecraft:item", "name": "enamelworks:chip", "functions": [
-                {"function": "minecraft:set_count", "count": 3}]}]}]})
+            "type": "minecraft:item", "name": "enamelworks:chip",
+            "modifier": {"type": "minecraft:set_count", "count": 3}}]}]})
 
         conversion = self.cli("convert", self.root / "fabric")
         self.assertEqual(conversion["inventory"], report)

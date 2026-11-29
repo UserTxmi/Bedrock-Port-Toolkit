@@ -111,7 +111,7 @@ class RecipeLootTests(unittest.TestCase):
         expected = {"type": "minecraft:block", "pools": [
             {"rolls": {"type": "minecraft:uniform", "min": 1, "max": 3}, "entries": [
                 {"type": "minecraft:item", "name": "workshop:glaze", "weight": 2,
-                 "functions": [{"function": "minecraft:set_count", "count": 16}]},
+                 "modifier": {"type": "minecraft:set_count", "count": 16}},
                 {"type": "minecraft:item", "name": "minecraft:nether_brick"},
             ]},
             {"rolls": 2, "entries": [{"type": "minecraft:item", "name": "workshop:flake"}]},
