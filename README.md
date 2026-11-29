@@ -19,17 +19,26 @@ Unreadable or invalid inputs exit with an error. `convert` writes a Fabric
 project to a separate directory and reports the inventory, emitted IDs, and
 counts of planned, emitted, and unsupported entries. It does not run Gradle.
 
-With Java 25 and Gradle 9.8.2 installed, enter `OUTPUT` and run:
+With Java 25 and Gradle 9.8.2 installed, run these commands from the checkout
+root to validate both fixtures:
 
 ```sh
-gradle build runGameTest
+python -B -m tests.fixtures output/fixtures
+python -B -m bedrock_port convert output/fixtures/clay-lab output/claylab
+gradle -p output/claylab build runGameTest
+python -B -m tools.verify_build output/claylab claylab
+python -B -m bedrock_port convert output/fixtures/pixel-kiln.mcaddon output/pixelkiln
+gradle -p output/pixelkiln build runGameTest
+python -B -m tools.verify_build output/pixelkiln pixelkiln
 ```
 
-This builds the Minecraft 26.3 mod JAR in `build/libs/` and runs server GameTests
-for the converted content. The XML report is at
-`build/test-results/gameTest/results.xml`. GameTest code and resources are not
-packaged in the mod JAR. Run `gradle build` to build only, or `gradle runClient`
-for local client testing.
+Local validation verified two Minecraft 26.3 mod JARs and six server GameTests
+(three per fixture: item, block, and shaped recipe). Each project writes its JAR
+to `build/libs/` and its XML report to `build/test-results/gameTest/results.xml`.
+For manual client testing, run `gradle -p output/claylab runClient` or
+`gradle -p output/pixelkiln runClient`. Visual testing was not performed. The
+converter reports but does not preserve Bedrock creative menu category, group,
+or visibility metadata.
 
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records
