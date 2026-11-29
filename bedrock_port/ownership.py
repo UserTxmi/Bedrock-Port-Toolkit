@@ -11,6 +11,7 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
+from .block_rules import PILLAR_HORIZONTAL_MODELS
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
@@ -33,7 +34,7 @@ _FIXED_OUTPUTS = {
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
 }
 _ENTRY_OUTPUTS = tuple(map(re.compile, (
-    rf"{GENERATED}/resources/assets/([^/]+)/(?:items|blockstates|models/(?:item|block))/([^/]+)\.json",
+    rf"{GENERATED}/resources/assets/([^/]+)/(?:items|blockstates|models/(?:item|block|{PILLAR_HORIZONTAL_MODELS}))/([^/]+)\.json",
     rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block|block/pillar_end)/([^/]+)\.png",
     rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|loot_table/blocks)/([^/]+)\.json",
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"

@@ -29,6 +29,7 @@ _AXIS_ROTATIONS = {
 }
 _FULL_BOX = {"origin": [-8, 0, -8], "size": [16, 16, 16]}
 _CLASSES = {"pillar": "RotatedPillarBlock", "slab": "SlabBlock", "stairs": "StairBlock", "wall": "WallBlock"}
+PILLAR_HORIZONTAL_MODELS = "bedrock_port_pillar_horizontal"
 
 
 @dataclass(frozen=True)
@@ -269,17 +270,18 @@ def render_resources(plan: BlockPlan, textures: Mapping[str, str]) -> dict[str, 
     item_model = model
     files = {}
 
-    def model_file(suffix, parent, model_textures):
-        files[f"{assets}/models/block/{name}{suffix}.json"] = {
+    def model_file(suffix, parent, model_textures, *, directory="block"):
+        files[f"{assets}/models/{directory}/{name}{suffix}.json"] = {
             "parent": f"minecraft:block/{parent}", "textures": dict(model_textures),
         }
 
     if plan.family == "pillar":
         model_textures = {"side": texture, "end": textures[plan.texture_keys[-1]]}
         model_file("", "cube_column", model_textures)
-        model_file("_horizontal", "cube_column_horizontal", model_textures)
-        state = {"variants": {"axis=x": _variant(model + "_horizontal", x=90, y=90),
-                              "axis=y": _variant(model), "axis=z": _variant(model + "_horizontal", x=90)}}
+        model_file("", "cube_column_horizontal", model_textures, directory=PILLAR_HORIZONTAL_MODELS)
+        horizontal_model = f"{namespace}:{PILLAR_HORIZONTAL_MODELS}/{name}"
+        state = {"variants": {"axis=x": _variant(horizontal_model, x=90, y=90),
+                              "axis=y": _variant(model), "axis=z": _variant(horizontal_model, x=90)}}
     elif plan.family == "slab":
         model_textures = dict.fromkeys(("top", "bottom", "side"), texture)
         model_file("", "slab", model_textures)

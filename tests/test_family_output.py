@@ -68,8 +68,10 @@ class FamilyOutputTests(unittest.TestCase):
         self.assertEqual(self.read(f"{assets}/textures/block/pillar_end/column.png"), b"cap")
         self.assertEqual(json.loads(self.read(f"{assets}/models/block/column.json"))["textures"], {
             "side": "workshop:block/column", "end": "workshop:block/pillar_end/column"})
-        self.assertEqual(set(json.loads(self.read(f"{assets}/blockstates/column.json"))["variants"]),
-                         {"axis=x", "axis=y", "axis=z"})
+        variants = json.loads(self.read(f"{assets}/blockstates/column.json"))["variants"]
+        self.assertEqual({axis: variant["model"] for axis, variant in variants.items()}, {
+            "axis=x": "workshop:bedrock_port_pillar_horizontal/column", "axis=y": "workshop:block/column",
+            "axis=z": "workshop:bedrock_port_pillar_horizontal/column"})
         self.assertIn('new net.minecraft.world.level.block.RotatedPillarBlock('
                       'BlockBehaviour.Properties.of().setId(blockKey).lightLevel(state -> 7)', self.main_java)
         self.assert_instance("block_pillar/workshop/column")
@@ -178,6 +180,7 @@ class FamilyOutputTests(unittest.TestCase):
         original = json.loads(ledger.read_bytes())["files"]
         for outside in (f"{RES}/data/minecraft/tags/block/slabs.json",
                         f"{RES}/assets/workshop/textures/block/other/plain.png",
+                        f"{RES}/assets/workshop/models/bedrock_port_pillar_horizontal/nested/plain.json",
                         f"{INSTANCES}/recipe_furnace/workshop/nested/plain.json",
                         f"{INSTANCES}/recipe_furnace/minecraft/plain.json"):
             with self.subTest(outside=outside):

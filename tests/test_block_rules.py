@@ -54,18 +54,19 @@ class BlockRulesTests(unittest.TestCase):
                          "new net.minecraft.world.level.block.RotatedPillarBlock(BlockBehaviour.Properties.of().setId(blockKey))")
         textures = {"banded_clay": "ceramics:block/textiles/clay", "clay_rings": "ceramics:block/rings"}
         model = "ceramics:block/banded_column"
+        horizontal = "ceramics:bedrock_port_pillar_horizontal/banded_column"
         model_textures = {"side": textures["banded_clay"], "end": textures["clay_rings"]}
         resources = render_resources(plan, textures)
         self.assertEqual(resources, {
             "assets/ceramics/blockstates/banded_column.json": {"variants": {
-                "axis=x": {"model": model + "_horizontal", "x": 90, "y": 90},
+                "axis=x": {"model": horizontal, "x": 90, "y": 90},
                 "axis=y": {"model": model},
-                "axis=z": {"model": model + "_horizontal", "x": 90},
+                "axis=z": {"model": horizontal, "x": 90},
             }},
             "assets/ceramics/models/block/banded_column.json": {
                 "parent": "minecraft:block/cube_column", "textures": model_textures,
             },
-            "assets/ceramics/models/block/banded_column_horizontal.json": {
+            "assets/ceramics/models/bedrock_port_pillar_horizontal/banded_column.json": {
                 "parent": "minecraft:block/cube_column_horizontal", "textures": model_textures,
             },
             "assets/ceramics/items/banded_column.json": {"model": {"type": "minecraft:model", "model": model}},
