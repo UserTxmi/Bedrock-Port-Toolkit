@@ -16,9 +16,12 @@ def main(argv=None):
     convert = commands.add_parser("convert", help="generate a Fabric project from supported content")
     convert.add_argument("input", help="directory or ZIP-based Bedrock archive")
     convert.add_argument("output", help="separate directory for the generated project")
+    for command in (inspect, convert):
+        command.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), default=0,
+                             help="clockwise structure rotation in degrees (default: 0)")
     args = parser.parse_args(argv)
     try:
-        plan = plan_addon(args.input)
+        plan = plan_addon(args.input, rotation=args.rotation)
         report = convert_addon(plan, args.input, args.output) if args.command == "convert" else plan.report()
     except (InputError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -10,6 +10,7 @@ from .block_rules import BlockPlan, plan_block
 from .equipment import EquipmentPlan, plan_equipment
 from .reader import InputError, Pack, read_addon, read_json, safe_path
 from .recipe_loot import convert_block_loot, convert_recipe
+from .structure_plan import conflicting_structures, plan_structure, structure_data, structure_identifier
 from .vanilla_items import resolve_vanilla_item
 
 
@@ -37,6 +38,7 @@ class Entry:
     loot_json: dict | None = None
     manual: bool = False
     limitations: tuple[str, ...] = ()
+    structure_nbt: bytes | None = field(default=None, repr=False)
 
     @property
     def compatibility(self) -> str:
@@ -58,6 +60,8 @@ class Entry:
                 value["limitations"] = limitations
         else:
             value.update(status="unsupported", reason=self.reason)
+            if self.kind == "structure" and self.data is not None:
+                value["data"] = self.data
         return value
 
 
@@ -143,6 +147,11 @@ class _Definition:
     menu_category: str | None = None
     native_shape: bool = False
 
+    @property
+    def is_structure(self):
+        return (self.pack.kind == "data" and self.path.startswith("structures/")
+                and self.path.endswith(".mcstructure"))
+
     def entry(self, **fields):
         return Entry(self.kind, self.id, self.source, self.pack.uuid, **fields)
 
@@ -162,6 +171,14 @@ def _definitions(pack):
         source = (pack.source + ("" if pack.source.endswith("!") else "/")
                   if pack.source != "." else "") + path
         definition = _Definition(pack, path, source, expected[0] if expected else folder)
+        if definition.is_structure:
+            definition.kind = "structure"
+            try:
+                definition.id = structure_identifier(path)
+            except InputError as exc:
+                definition.reason = str(exc)
+            yield definition
+            continue
         try:
             if not path.endswith(".json") or (pack.kind == "data" and folder == "loot_tables"):
                 raise InputError(f"unsupported {pack.kind} content: {folder}")
@@ -510,17 +527,55 @@ def _resolve_loot(definitions, entries, entities, visible, resources):
     return tables
 
 
-def plan_addon(path: str | Path) -> Plan:
+def _plan_structures(definitions, structures, entries, closures, issues, rotation):
+    blocks = defaultdict(list)
+    for index, entry in entries.items():
+        definition = definitions[index]
+        if (entry.kind == "block" and entry.id is not None and definition.pack.kind == "data"
+                and definition.path.startswith("blocks/")):
+            blocks[entry.id].append(entry)
+    conflicts = conflicting_structures(
+        definitions[index].id for index in structures
+        if definitions[index].id is not None and not issues[definitions[index].pack.uuid]
+    )
+    for index in structures:
+        definition = definitions[index]
+        uuid = definition.pack.uuid
+        reason = "; ".join(issues[uuid]) or definition.reason
+        if reason is None and definition.id in conflicts:
+            reason = f"conflicting Java structure output: {definition.id}"
+        if reason is not None:
+            entries[index] = definition.entry(reason=reason, data=structure_data(rotation))
+            continue
+
+        def lookup_block(identifier):
+            candidates = blocks.get(identifier, ())
+            visible = [entry for entry in candidates if entry.pack_uuid in closures[uuid]]
+            if not visible:
+                reason = "block is not visible through manifest dependencies" if candidates else "no block definition"
+                return None, f"{identifier}: {reason}"
+            # Duplicate IDs are rejected during entity planning, even across packs.
+            return visible[0], None
+
+        entries[index] = definition.entry(**plan_structure(definition.pack.files[definition.path], rotation, lookup_block))
+
+
+def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
     """Read, inventory and validate a local add-on without writing any files."""
+    if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+        raise InputError("rotation must be 0, 90, 180, or 270 degrees")
     packs = read_addon(path)
     closures, issues = _dependencies(packs)
     definitions = [definition for pack in packs for definition in _definitions(pack)]
     duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
-                            if d.id is not None and d.pack.kind == "data")
+                            if d.id is not None and d.pack.kind == "data" and not d.is_structure)
     visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
     resources = _Resources()
-    entries, entities, recipes = {}, {}, []
+    entries, entities, recipes, structures = {}, {}, [], []
     for index, definition in enumerate(definitions):
+        if definition.is_structure:
+            structures.append(index)
+            continue
         pack_uuid = definition.pack.uuid
         recipe = definition.kind.startswith("recipe_")
         try:
@@ -539,6 +594,7 @@ def plan_addon(path: str | Path) -> Plan:
         entries[index] = entry
 
     tables = _resolve_loot(definitions, entries, entities, visible, resources)
+    _plan_structures(definitions, structures, entries, closures, issues, rotation)
     for index in recipes:
         definition = definitions[index]
         allowed = closures[definition.pack.uuid]
