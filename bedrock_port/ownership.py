@@ -1,4 +1,9 @@
-"""Preflight and update only the toolkit's generated project files."""
+"""Preflight and update only the toolkit's generated project files.
+
+The manifest and its hashes do not authenticate ownership. Its claims are
+limited to reserved generator output shapes; files in src/main are never
+eligible for replacement or deletion.
+"""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -6,7 +11,8 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
-from .gametest import GAMETEST_ROOT
+from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
+from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
 
 
@@ -16,10 +22,35 @@ _MANUAL = ("src/main/java", "src/main/resources")
 _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
                     f"{GAMETEST_ROOT}/java", f"{GAMETEST_ROOT}/resources")
 
+# Keep these reserved paths in sync with generator.py and gametest.py.
+_FIXED_OUTPUTS = {
+    "build.gradle",
+    "settings.gradle",
+    f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
+    f"{GENERATED}/resources/fabric.mod.json",
+    f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
+    f"{GAMETEST_ROOT}/resources/fabric.mod.json",
+}
+_ENTRY_OUTPUTS = tuple(map(re.compile, (
+    rf"{GENERATED}/resources/assets/([^/]+)/(?:items|blockstates|models/(?:item|block))/([^/]+)\.json",
+    rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block)/([^/]+)\.png",
+    rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|loot_table/blocks)/([^/]+)\.json",
+    rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
+    r"(?:item|block|recipe_shaped)/([^/]+)/([^/]+)\.json",
+)))
+_LANGUAGE_OUTPUT = re.compile(rf"{GENERATED}/resources/assets/([^/]+)/lang/[a-z]{{2,3}}_[a-z]{{2}}\.json")
+
 
 def _managed(path):
-    return path in {"build.gradle", "settings.gradle"} or any(
-        path.startswith(root + "/") for root in _GENERATED_ROOTS)
+    if path in _FIXED_OUTPUTS:
+        return True
+    for pattern in _ENTRY_OUTPUTS:
+        match = pattern.fullmatch(path)
+        if match:
+            namespace, name = match.groups()
+            return namespace != "minecraft" and _identifier(f"{namespace}:{name}")
+    match = _LANGUAGE_OUTPUT.fullmatch(path)
+    return match is not None and match[1] != "minecraft" and _identifier(f"{match[1]}:_")
 
 
 def _digest(data):
