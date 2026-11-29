@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.2
+
+- Emit bounded registry-only custom biomes and exact feature-rule attachments.
+  This does not populate the default Overworld with custom biomes.
+- Add bounded `structure_template_feature` decoration and a partial mapping for
+  branchless `fancy_trunk` trees. Reserved `minecraft:` worldgen override IDs
+  still need manual work.
+- Add `export-structures` for [standalone Java NBT export](README.md#export-standalone-structure-templates)
+  from eligible script-blocked packs, not whole-add-on conversion. The behavior
+  pack may link to one pure resource-pack companion in the same input by exact
+  UUID and version, with an optional exact backlink. Resource files are not exported.
+- Add the original [Frontier Survey fixture](tests/frontier_probe_assets/README.md)
+  to CI for fresh Java candidate/control checks: exact attachments in test-only
+  biome sources, and conditional template placement in the normal Overworld.
+  These checks do not establish Bedrock parity or private add-on coverage.
+
 ## 0.4.1
 
 - Emit bounded straight-trunk pine/fancy trees and weighted, scatter, and

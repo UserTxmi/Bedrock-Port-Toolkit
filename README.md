@@ -84,6 +84,34 @@ The independent Structure Lab oracle also checks specific coordinates, block
 states, and air versus omitted cells. These checks do not establish fidelity
 for arbitrary templates or natural structure spawning.
 
+### Export standalone structure templates
+
+```sh
+python -m bedrock_port export-structures INPUT NEW_OUTPUT_DIR
+python -m bedrock_port export-structures INPUT NEW_OUTPUT_DIR --rotation 90
+```
+
+Use a dedicated, nonexistent output directory outside the input and any
+generated project. This opt-in partial export considers only validated format-1
+behavior-pack templates from packs with recognized script blockers. Those
+blockers stay in the inventory, and any other manifest issue excludes the
+template. The behavior pack may depend on one pure resource pack in the same
+input, linked by exact UUID and version. The resource pack may link back to
+the behavior pack by exact UUID and version but may have no other dependencies.
+Unresolved links and other dependency chains exclude the template. No
+resource-pack files are exported. The entire palette must consist
+of supported vanilla block states. Entities, block position data, nonempty
+secondary layers, empty templates, and colliding output IDs are excluded.
+
+The JSON report lists selected and rejected entries. If nothing qualifies,
+it reports `no_artifacts` and creates no directory. Otherwise it reports
+`partial` and writes only Java NBT under
+`NEW_OUTPUT_DIR/src/generated/main/resources/data/NAMESPACE/structure/`.
+Do not reuse this directory for `convert`. This does not create a Fabric
+project or export placement rules, scripts, or gameplay. Script side effects
+are unknown; Java loading, placement, and Bedrock parity are not verified by
+the export.
+
 ### Compare conversion coverage and time
 
 From this checkout, supply trusted local source trees for v0.2.0 and the candidate:
@@ -126,8 +154,26 @@ conversions (`compatibility: manual`, `status: planned` when emitted):
 Required blocks and child features must resolve in the owning pack or through
 its manifest dependencies. Missing, unsupported, or cyclic dependencies block
 the affected graph; depth is capped at 32 and invocation work at 65,536 per
-decoration origin. Custom biomes and natural structure placement still require
-manual work; a converted NBT template does not establish its anchor or facing.
+decoration origin.
+
+Version 0.4.2 adds three bounded mappings:
+
+- **Custom biomes:** emit registry definitions with approximate climate and
+  attach supported feature rules to visible custom IDs using exact ID/tag
+  selectors. The default Overworld does not select these biomes; Bedrock
+  terrain, surfaces, and mob spawns are not recreated.
+- **Conditional template placement:** supported `structure_template_feature`
+  rules can place a resolved Java NBT template during decoration. The subset
+  uses fixed cardinal facing and supports grounded, unburied, whole-block
+  intersection, and bounded nearby-site checks. It assumes a south-facing
+  authored template and uses Java site and anchor rules; Bedrock facing,
+  search order, and seed parity are not established.
+- **Branchless trees:** bounded, unit-width and unit-scale `fancy_trunk` with
+  zero branch controls maps to a straight Java trunk as a partial conversion.
+  Branching and foliage altitude are not reproduced.
+
+Reserved `minecraft:` worldgen override IDs still require manual work; they
+are not aliases for Java built-ins.
 
 ### Individual eligibility and pack blockers
 
@@ -183,6 +229,14 @@ fallthrough marker. The second child makes zero placement attempts, so the
 sample cannot distinguish stopping on that failure from stopping immediately
 after the successful first child. It does not measure branch frequencies,
 leaf survival, or Bedrock parity.
+
+CI also runs the original [Frontier Survey fixture](tests/frontier_probe_assets/README.md)
+using the warmed Gradle home and fresh candidate/control worlds. It checks
+that two rules decorate only the selected custom biome in test-only fixed-biome
+dimensions, and that the rotated template generates naturally in the normal
+Overworld with the expected geometry and support. It does not test natural
+custom-biome selection in the Overworld, placement that succeeds only after a
+nearby-site search, or private add-on coverage.
 
 ## Validate original fixtures
 

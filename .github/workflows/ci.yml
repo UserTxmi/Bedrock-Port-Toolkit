@@ -85,3 +85,18 @@ jobs:
             exit 1
           fi
           python -B -m tests.graph_probe check "$scratch/evidence"
+      - name: Verify Frontier Survey biome attachments and natural template placement
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.frontier_probe build "$scratch/bedrock"
+          python -B -m bedrock_port convert "$scratch/bedrock" "$scratch/candidate" > "$scratch/conversion.json"
+          python -B -m tests.frontier_probe source "$scratch/candidate"
+          if ! python -B -m tests.frontier_probe run "$scratch/candidate" "$scratch/evidence" --cache "$GRADLE_USER_HOME"; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.frontier_probe check "$scratch/evidence"
