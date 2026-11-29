@@ -24,6 +24,15 @@ are linked by manifest UUID and version. Invalid or unreadable inputs exit
 with an error. `convert` writes a Fabric project to a separate directory and
 does not run Gradle.
 
+`inspect` and `convert` share a fixed limit of 65,536 entries per input,
+including directories and members of nested `.mcpack` archives. Size limits
+are unchanged: 16 MiB per member and 128 MiB total, using uncompressed ZIP
+member sizes. The top-level archive file also cannot exceed 128 MiB.
+
+The 0.3.1 regression tests exercise `inspect` with a synthetic add-on in
+unpacked, flat `.mcaddon`, and nested `.mcpack` layouts, and check the entry
+limit. No proprietary add-on was tested.
+
 Version 0.2.0 adds automatic conversion for recognized full-block pillars with
 X/Y/Z placement and side/end textures; equipment properties such as durability capacity,
 main-hand attack bonuses, handheld models, and player armor slots; shapeless

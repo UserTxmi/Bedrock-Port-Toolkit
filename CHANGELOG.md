@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- Raised the shared input limit for `inspect` and `convert` to 65,536 entries,
+  including directories and nested `.mcpack` members. The 16 MiB per-member
+  and 128 MiB total size limits are unchanged.
+- Regression tests cover `inspect` on a synthetic large add-on in unpacked,
+  flat, and nested layouts, plus acceptance at and rejection above the entry
+  limit. No proprietary add-on was tested.
+
 ## 0.3.0
 
 - Batch-convert supported Bedrock `.mcstructure` files to native Java templates,
