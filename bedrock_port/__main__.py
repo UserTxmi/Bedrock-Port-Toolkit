@@ -3,18 +3,23 @@ import argparse
 import json
 import sys
 
+from .generator import convert_addon
 from .planner import plan_addon
 from .reader import InputError
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Inspect a local Minecraft Bedrock add-on.")
+    parser = argparse.ArgumentParser(description="Inspect or convert a local Minecraft Bedrock add-on.")
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="inventory supported and unsupported content")
     inspect.add_argument("input", help="directory or ZIP-based Bedrock archive")
+    convert = commands.add_parser("convert", help="generate a Fabric project from supported content")
+    convert.add_argument("input", help="directory or ZIP-based Bedrock archive")
+    convert.add_argument("output", help="separate directory for the generated project")
     args = parser.parse_args(argv)
     try:
-        report = plan_addon(args.input).report()
+        plan = plan_addon(args.input)
+        report = convert_addon(plan, args.input, args.output) if args.command == "convert" else plan.report()
     except (InputError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
