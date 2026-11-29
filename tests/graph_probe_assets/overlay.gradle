@@ -1,0 +1,11 @@
+// Apply after the existing offline probe init script; replace only the test sampler.
+gradle.rootProject { project ->
+    project.pluginManager.withPlugin('net.fabricmc.fabric-loom') {
+        def assets = new File(System.getenv('WORLDGEN_GRAPH_PROBE_ASSETS'))
+        project.sourceSets.named('worldgenProbe') {
+            java.srcDir new File(assets, 'java')
+            java.exclude '**/WorldgenProbe.java'
+            resources.setSrcDirs([new File(assets, 'resources')])
+        }
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "bedrock_port_worldgen_probe",
+  "version": "1.0.0",
+  "environment": "server",
+  "entrypoints": {
+    "main": [
+      "bedrockport.worldgenprobe.GraphProbe"
+    ]
+  },
+  "depends": {
+    "minecraft": "26.3",
+    "java": ">=25",
+    "fabric-lifecycle-events-v1": "*"
+  }
+}

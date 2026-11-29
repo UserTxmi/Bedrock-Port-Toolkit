@@ -1,0 +1,29 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Grove Circuit",
+    "description": "Original bounded natural-generation graph fixture",
+    "uuid": "fe00409d-195f-42d5-a924-f39bb7fa9890",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      80
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "680d85a7-306e-4a8a-adce-36329744fe64",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ]
+}

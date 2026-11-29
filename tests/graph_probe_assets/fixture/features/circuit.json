@@ -1,0 +1,14 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:aggregate_feature": {
+    "description": {
+      "identifier": "grove_circuit:circuit"
+    },
+    "features": [
+      "grove_circuit:tree",
+      "grove_circuit:raise_anchor",
+      "grove_circuit:stop"
+    ],
+    "early_out": "none"
+  }
+}

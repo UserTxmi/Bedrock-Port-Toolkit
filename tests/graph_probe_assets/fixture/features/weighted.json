@@ -1,0 +1,18 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:weighted_random_feature": {
+    "description": {
+      "identifier": "grove_circuit:weighted"
+    },
+    "features": [
+      [
+        "grove_circuit:choice_a",
+        2
+      ],
+      [
+        "grove_circuit:choice_b",
+        3
+      ]
+    ]
+  }
+}

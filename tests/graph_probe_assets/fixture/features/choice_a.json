@@ -1,0 +1,14 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:single_block_feature": {
+    "description": {
+      "identifier": "grove_circuit:choice_a"
+    },
+    "places_block": "minecraft:crying_obsidian",
+    "enforce_placement_rules": false,
+    "enforce_survivability_rules": false,
+    "may_replace": [
+      "minecraft:air"
+    ]
+  }
+}

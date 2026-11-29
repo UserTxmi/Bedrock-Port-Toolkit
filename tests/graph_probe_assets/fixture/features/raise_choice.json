@@ -1,0 +1,13 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:scatter_feature": {
+    "description": {
+      "identifier": "grove_circuit:raise_choice"
+    },
+    "places_feature": "grove_circuit:weighted",
+    "iterations": 1,
+    "x": 0,
+    "y": 14,
+    "z": 0
+  }
+}

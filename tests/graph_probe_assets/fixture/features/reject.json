@@ -1,0 +1,13 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:scatter_feature": {
+    "description": {
+      "identifier": "grove_circuit:reject"
+    },
+    "places_feature": "grove_circuit:weighted",
+    "iterations": 0,
+    "x": 0,
+    "y": 14,
+    "z": 0
+  }
+}

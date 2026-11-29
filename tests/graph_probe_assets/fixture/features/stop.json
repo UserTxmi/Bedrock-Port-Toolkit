@@ -1,0 +1,14 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:aggregate_feature": {
+    "description": {
+      "identifier": "grove_circuit:stop"
+    },
+    "features": [
+      "grove_circuit:raise_choice",
+      "grove_circuit:reject",
+      "grove_circuit:raise_fallthrough"
+    ],
+    "early_out": "first_failure"
+  }
+}

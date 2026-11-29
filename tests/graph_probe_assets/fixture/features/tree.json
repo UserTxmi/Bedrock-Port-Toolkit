@@ -1,0 +1,36 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:tree_feature": {
+    "description": {
+      "identifier": "grove_circuit:tree"
+    },
+    "trunk": {
+      "trunk_block": {
+        "name": "minecraft:bone_block",
+        "states": {
+          "deprecated": 0,
+          "pillar_axis": "y"
+        }
+      },
+      "trunk_height": 8
+    },
+    "pine_canopy": {
+      "leaf_block": "minecraft:chiseled_tuff_bricks",
+      "base_radius": 2,
+      "canopy_height": 3
+    },
+    "base_block": [
+      "minecraft:stone"
+    ],
+    "may_grow_on": [
+      "minecraft:grass_block",
+      "minecraft:dirt"
+    ],
+    "may_grow_through": [
+      "minecraft:air"
+    ],
+    "may_replace": [
+      "minecraft:air"
+    ]
+  }
+}
