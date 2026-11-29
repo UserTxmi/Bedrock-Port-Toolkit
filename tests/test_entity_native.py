@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
@@ -180,6 +182,41 @@ class NativeEntityTests(unittest.TestCase):
             self.run_generator(output=self.output / "nested")
         self.assertEqual(list(self.output.iterdir()), [marker])
         self.assertEqual(marker.read_bytes(), b"untouched")
+
+    def test_preview_rejects_project_and_export_writes_at_or_below_it(self):
+        self.run_generator()
+
+        def snapshot(root):
+            return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+                    for p in root.rglob("*")}
+
+        before = snapshot(self.output)
+        original_input = snapshot(self.input)
+        refusal = (1, "", "error: output must not target an entity preview project or its subdirectories\n")
+        for command, args in (
+            ("export-models", ("--id", GEOMETRY_ID)),
+            ("export-animations", ("--id", CLIP_ID)),
+            ("export-structures", ()),
+            ("generate-entity", ("--geometry", GEOMETRY_ID, "--texture", TEXTURE)),
+            ("convert", ()),
+        ):
+            with self.subTest(command=command, destination="nested"):
+                destination = self.resources / command
+                result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", command,
+                                         str(self.input), str(destination), *args],
+                                        capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), refusal)
+                self.assertFalse(destination.exists())
+                self.assertTrue(self.output.is_dir())
+                self.assertEqual(snapshot(self.output), before)
+                self.assertEqual(snapshot(self.input), original_input)
+
+        result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", "convert",
+                                 str(self.input), str(self.output)], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), refusal)
+        self.assertTrue(self.output.is_dir())
+        self.assertEqual(snapshot(self.output), before)
+        self.assertEqual(snapshot(self.input), original_input)
 
     def test_texture_must_be_safe_valid_and_match_atlas(self):
         self.reject("unsafe path", texture="textures/../atlas_finch.png")

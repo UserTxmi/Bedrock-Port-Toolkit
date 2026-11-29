@@ -27,6 +27,7 @@ RUNTIME_HELPERS = {
     for feature_type, runtime in ((AGGREGATE_TYPE, AGGREGATE_RUNTIME), (TEMPLATE_TYPE, TEMPLATE_RUNTIME))
 }
 _LEDGER = ".bedrock-port-generated.json"
+PREVIEW_MARKER = ".bedrock-port-entity-preview"
 _MANUAL = ("src/main/java", "src/main/resources")
 _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
                     f"{GAMETEST_ROOT}/java", f"{GAMETEST_ROOT}/resources")
@@ -117,6 +118,14 @@ def _stat(path, label, *, directory):
     if _linked(info) or not expected(info.st_mode) or (not directory and info.st_nlink != 1):
         raise InputError(f"unsafe output path: {label!r}")
     return True
+
+
+def reject_preview_output(root):
+    """Reject writes at or below a preview; its marker grants no file ownership."""
+    for directory in (root, *root.parents):
+        marker = directory / PREVIEW_MARKER
+        if _stat(marker, str(marker), directory=False):
+            raise InputError("output must not target an entity preview project or its subdirectories")
 
 
 def _check(root, relative, *, directory=False):
@@ -226,6 +235,7 @@ def write_project(source, output, files, *, registry_paths):
     source, destination = Path(source).resolve(), root.resolve()
     if source.is_relative_to(destination) or destination.is_relative_to(source):
         raise InputError("input and output must not overlap")
+    reject_preview_output(root)
 
     reserved = {"build.gradle", "settings.gradle", _LEDGER}
     if root.is_dir():

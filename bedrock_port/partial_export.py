@@ -3,7 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .eligibility import declarative_issues
-from .ownership import GENERATED, _LEDGER, _stat
+from .ownership import GENERATED, _LEDGER, _stat, reject_preview_output
 from .planner import _is_structure, _source
 from .reader import InputError
 from .structure_plan import conflicting_structures, plan_structure, structure_identifier
@@ -64,6 +64,7 @@ def _new_output(source, output):
         raise InputError("input and output must not overlap")
     if root.exists():
         raise InputError("structure export requires a new output directory")
+    reject_preview_output(root)
     if any(_stat(parent / _LEDGER, str(parent / _LEDGER), directory=False) for parent in root.parents):
         raise InputError("structure export must not be inside a generated project")
     return root

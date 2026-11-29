@@ -4,7 +4,7 @@ import struct
 
 from . import animation, entity_java, geometry
 from .generator import _BUILD, _SETTINGS, _json
-from .ownership import GENERATED, _LEDGER, _stat
+from .ownership import GENERATED, PREVIEW_MARKER, _LEDGER, _stat, reject_preview_output
 from .planner import _png
 from .reader import InputError, read_addon, read_json, safe_path
 
@@ -26,6 +26,7 @@ def _output(source, output):
         raise InputError("input and output must not overlap")
     if root.exists():
         raise InputError("entity generation requires a new output directory")
+    reject_preview_output(root)
     if any(_stat(parent / _LEDGER, str(parent / _LEDGER), directory=False) for parent in root.parents):
         raise InputError("entity generation must not be inside a generated project")
     return root
@@ -125,6 +126,7 @@ def generate(input_path, output_path, geometry_id, texture_path, clip_id=None):
     resources = f"{GENERATED}/resources"
     assets = f"{resources}/assets/{_MOD}"
     files = {
+        PREVIEW_MARKER: b"Bedrock Port Toolkit entity preview\n",
         # The shared build runs server GameTests as part of `build`; this project has none.
         "build.gradle": (_BUILD + "\ntasks.named('runGameTest') { enabled = false }\n").encode(),
         "settings.gradle": _SETTINGS.encode(),
