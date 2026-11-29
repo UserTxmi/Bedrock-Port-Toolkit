@@ -44,10 +44,11 @@ _ENTRY_OUTPUTS = tuple(map(re.compile, (
     r"(?:item|item_equipment|block|block_pillar|block_slab|block_stairs|block_wall|"
     r"recipe_shaped|recipe_shapeless|recipe_furnace)/([^/]+)/([^/]+)\.json",
 )))
-_STRUCTURE_OUTPUTS = tuple(map(re.compile, (
-    rf"{GENERATED}/resources/data/([^/]+)/structure/(.+)\.nbt",
-    rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/structure/([^/]+)/(.+)/{PLACEMENT_TEST}\.json",
-)))
+_STRUCTURE_NBT_OUTPUT = re.compile(rf"{GENERATED}/resources/data/([^/]+)/structure/(.+)\.nbt")
+_STRUCTURE_OUTPUTS = (
+    _STRUCTURE_NBT_OUTPUT,
+    re.compile(rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/structure/([^/]+)/(.+)/{PLACEMENT_TEST}\.json"),
+)
 _LANGUAGE_OUTPUT = re.compile(rf"{GENERATED}/resources/assets/([^/]+)/lang/[a-z]{{2,3}}_[a-z]{{2}}\.json")
 
 
@@ -96,7 +97,12 @@ def _check(root, relative, *, directory=False):
     return True
 
 
-def _validate_paths(paths):
+def _parents(path):
+    parts = path.split("/")
+    return ("/".join(parts[:index]) for index in range(1, len(parts)))
+
+
+def _validate_paths(paths, changing=()):
     names = {}
     for path in sorted(paths):
         safe_path(path)
@@ -106,7 +112,8 @@ def _validate_paths(paths):
         for index in range(1, len(parts) + 1):
             prefix = "/".join(parts[:index])
             shape = prefix, index == len(parts)
-            if names.setdefault(prefix.casefold(), shape) != shape:
+            previous = names.setdefault(prefix.casefold(), shape)
+            if previous != shape and (previous[0] != prefix or prefix not in changing):
                 raise InputError(f"conflicting generated path: {path!r}")
 
 
@@ -127,16 +134,17 @@ def _read_ledger(root):
         raise InputError("invalid generated ownership manifest") from exc
 
 
-def _check_generated_tree(root, relative, owned):
+def _check_generated_tree(root, relative, owned, directories):
     if not _check(root, relative, directory=True):
         return
+    directories.add(relative)
     # Inspect actual names as well as expected names, since case-insensitive
     # hosts can otherwise treat an unowned alias as a managed file.
     for child in sorted((root / relative).iterdir()):
         path = child.relative_to(root).as_posix()
         info = child.lstat()
         if not _linked(info) and stat.S_ISDIR(info.st_mode):
-            _check_generated_tree(root, path, owned)
+            _check_generated_tree(root, path, owned, directories)
         else:
             _check(root, path)
             if path not in owned:
@@ -175,26 +183,57 @@ def write_project(source, output, files):
                 raise InputError(f"unowned output file: {child.name!r}")
     old = _read_ledger(root)
     hashes = {path: _digest(data) for path, data in sorted(files.items())}
-    _validate_paths(old.keys() | hashes.keys())
+    # A structure template may become a parent of another template (or vice versa).
+    # Validate each generation separately and allow only exact-name NBT shape changes.
+    _validate_paths(hashes)
+    expand = {parent for path in hashes for parent in _parents(path)
+              if parent in old and _STRUCTURE_NBT_OUTPUT.fullmatch(parent)}
+    collapse = {parent for path in old for parent in _parents(path)
+                if parent in hashes and _STRUCTURE_NBT_OUTPUT.fullmatch(parent)}
+    _validate_paths(old.keys() | hashes.keys(), expand | collapse)
     for directory in (*_MANUAL, *_GENERATED_ROOTS):
         _check(root, directory, directory=True)
+    directories = set()
     for directory in _GENERATED_ROOTS:
-        _check_generated_tree(root, directory, old)
+        _check_generated_tree(root, directory, old, directories)
     present = set()
+    collapse_present = set()
     for path in sorted(old.keys() | files.keys()):
-        if _check(root, path):
+        if path in collapse:
+            if _check(root, path, directory=True):
+                collapse_present.add(path)
+        elif path not in old and expand.intersection(_parents(path)):
+            # The ancestor is checked as an old file, not as a directory.
+            continue
+        elif _check(root, path):
             if path not in old:
                 raise InputError(f"unowned output file: {path!r}")
             if _digest((root / path).read_bytes()) != old[path]:
                 raise InputError(f"generated file changed: {path!r}")
             present.add(path)
 
+    blocking_files = expand & present
+    supported_dirs = set()
+    for path in present:
+        parents = set(_parents(path))
+        if parents & collapse_present:
+            blocking_files.add(path)
+            supported_dirs.update(parents)
+    blocking_dirs = collapse_present | {path for path in directories if collapse_present.intersection(_parents(path))}
+    for path in sorted(blocking_dirs - supported_dirs):
+        # Never infer ownership of an empty directory from a missing ledger file.
+        raise InputError(f"unsafe output path: {path!r}")
+
+    for path in sorted(blocking_files):
+        (root / path).unlink()
+    for path in sorted(blocking_dirs, reverse=True):
+        (root / path).rmdir()
     for directory in _MANUAL:
         (root / directory).mkdir(parents=True, exist_ok=True)
     for path, digest in hashes.items():
         if path not in present or digest != old[path]:
             _replace(root / path, files[path])
-    for path in sorted(present - files.keys()):
+    for path in sorted(present - files.keys() - blocking_files):
         (root / path).unlink()
     if hashes != old:
         _replace(root / _LEDGER, (json.dumps({"files": hashes}, indent=2, sort_keys=True) + "\n").encode())
