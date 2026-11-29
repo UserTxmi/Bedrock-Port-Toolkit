@@ -1,14 +1,22 @@
 """Independent Bedrock-local pose oracles using original animation data."""
 
 import copy
+from hashlib import sha256
 import json
 import math
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from bedrock_port.animation import parse_animations, sample_pose
+from tests.test_entity_native import GEOMETRY_ID, TEXTURE, fixture
 
 
 CLIP_ID = "animation.probe.fold"
+VERSION_ERROR = 'format_version: expected "1.8.0"'
+ID_ERROR = "clip ID must be a nonempty animation.* identifier"
 
 
 def document(**clip):
@@ -20,6 +28,62 @@ def pose(position=(0, 0, 0), rotation=(0, 0, 0), scale=(1, 1, 1)):
 
 
 class AnimationTests(unittest.TestCase):
+    def test_rejects_explicit_invalid_format_versions_and_clip_ids(self):
+        cases = [({"format_version": version, "animations": {CLIP_ID: {}}}, VERSION_ERROR)
+                 for version in ({}, "198.0.0", [1, 8, 0], 1, True, None)]
+        cases += [({"format_version": "1.8.0", "animations": {identifier: {}}}, ID_ERROR)
+                  for identifier in ("probe.fold", "animation.", "animation. ", "animation.probe..fold", 1)]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                before = copy.deepcopy(source)
+                with self.assertRaises(ValueError) as error:
+                    parse_animations(source)
+                self.assertEqual(str(error.exception), expected)
+                self.assertEqual(source, before)
+
+    def test_cli_rejects_bad_animation_headers_and_ids_without_artifacts(self):
+        cases = (({}, CLIP_ID, VERSION_ERROR), ("198.0.0", CLIP_ID, VERSION_ERROR),
+                 ("1.8.0", "probe.fold", ID_ERROR))
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            source = fixture(root / "pack")
+            relative = "animations/finch.animation.json"
+            controller = "animation_controllers/finch.json"
+            controller_row = {"source": controller, "pack_uuid": "8eb93973-c138-4ee2-b104-53164c0c6001",
+                              "source_sha256": sha256((source / controller).read_bytes()).hexdigest(),
+                              "entry": "animation_controllers.controller.animation.unused",
+                              "id": "controller.animation.unused", "reason": "controller playback is unsupported"}
+
+            def snapshot():
+                return {file.relative_to(source): file.read_bytes()
+                        for file in source.rglob("*") if file.is_file()}
+
+            def run(command, output, *args):
+                result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", command,
+                                         str(source), str(output), *args], capture_output=True,
+                                        text=True, encoding="utf-8")
+                self.assertFalse(output.exists())
+                self.assertEqual(snapshot(), before)
+                return result.returncode, result.stdout, result.stderr
+
+            for index, (version, identifier, reason) in enumerate(cases):
+                with self.subTest(command="export-animations", version=version, identifier=identifier):
+                    raw = json.dumps({"format_version": version, "animations": {identifier: {}}}).encode("utf-8")
+                    (source / relative).write_bytes(raw)
+                    before = snapshot()
+                    exported = run("export-animations", root / f"export-{index}", "--id", identifier)
+                    report = {"mode": "animations_only", "status": "no_artifacts", "whole_addon": "not_converted",
+                              "parity": "not_verified", "selected": [], "requested": [identifier], "unmatched": [],
+                              "rejected": [controller_row, {"source": relative, "pack_uuid": controller_row["pack_uuid"],
+                                           "source_sha256": sha256(raw).hexdigest(), "entry": f"animations.{identifier}",
+                                           "id": identifier, "reason": reason}]}
+                    self.assertEqual(exported, (0, json.dumps(report, indent=2, sort_keys=True) + "\n", ""))
+                with self.subTest(command="generate-entity", version=version, identifier=identifier):
+                    generated = run("generate-entity", root / f"generated-{index}", "--geometry", GEOMETRY_ID,
+                                    "--texture", TEXTURE, "--clip", identifier)
+                    context = f".:{relative}: " if reason == VERSION_ERROR else ""
+                    self.assertEqual(generated, (1, "", f"error: {context}{reason}\n"))
+
     def test_constants_defaults_and_exact_bone_names_survive_json_roundtrip(self):
         source = document(bones={"Main.Left": {"position": [2, -3, 4], "scale": 0.5},
                                  "main.left": {"rotation": [-10, 20, -30]}, "empty": {}})

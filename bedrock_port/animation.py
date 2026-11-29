@@ -11,6 +11,8 @@ import re
 
 
 _CHANNEL_DEFAULTS = {"position": 0, "rotation": 0, "scale": 1}
+_FORMAT_VERSION = "1.8.0"
+_CLIP_ID = re.compile(r"animation\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*")
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 _TIMESTAMP = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
@@ -78,6 +80,8 @@ def parse_animations(document: dict) -> dict[str, dict]:
     and bones. A bone's present channels each contain a constant vector or
     linear keyframes with time_seconds and incoming (pre) and outgoing (post)
     vectors. An omitted length is inferred from the last keyframe (or zero).
+    A declared format_version must be "1.8.0"; unversioned inputs still use
+    the same numeric subset. Clip IDs are dot-separated under animation.*.
     """
     _object(document, "animation document")
     if "animation_controllers" in document:
@@ -85,10 +89,12 @@ def parse_animations(document: dict) -> dict[str, dict]:
     for field in document:
         if field not in {"format_version", "animations"}:
             raise ValueError(f"{field}: unsupported animation document field")
+    if document.get("format_version", _FORMAT_VERSION) != _FORMAT_VERSION:
+        raise ValueError(f'format_version: expected "{_FORMAT_VERSION}"')
     clips = {}
     for clip_id, source in _object(document.get("animations"), "animations").items():
-        if not isinstance(clip_id, str) or not clip_id:
-            raise ValueError("animations: expected a nonempty clip ID")
+        if not isinstance(clip_id, str) or not _CLIP_ID.fullmatch(clip_id):
+            raise ValueError("clip ID must be a nonempty animation.* identifier")
         _object(source, clip_id)
         for field in source:
             if field not in {"animation_length", "loop", "bones"}:
