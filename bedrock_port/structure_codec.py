@@ -282,9 +282,9 @@ def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: I
         nbt.write(_java_triplet("size", size))
         nbt.write(_java_list(_COMPOUND, "palette", len(palette)))
         for state in palette:
-            nbt.write(_java_field(_STRING, "Name", _java_string(state.name)))
+            nbt.write(_java_field(_STRING, "id", _java_string(state.name)))
             if state.properties:
-                nbt.write(_java_field(_COMPOUND, "Properties", b""))
+                nbt.write(_java_field(_COMPOUND, "properties", b""))
                 for key in state.properties:
                     if not isinstance(key, str):
                         raise StructureError("Java property names must be strings")

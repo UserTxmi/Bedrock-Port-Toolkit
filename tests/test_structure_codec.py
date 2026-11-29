@@ -175,7 +175,8 @@ class StructureCodecTests(unittest.TestCase):
         self.assertEqual(raw[:10], b"\x1f\x8b\x08\0\0\0\0\0\x02\xff")
         self.assertEqual(_read_java(raw), {
             "DataVersion": 5023, "size": [2, 2, 3], "entities": [],
-            "palette": [{"Name": "minecraft:air"}, {"Name": "example:pillar", "Properties": {
+            # Java 26.3 shipped templates (e.g. fossil/skull_1) use id and properties.
+            "palette": [{"id": "minecraft:air"}, {"id": "example:pillar", "properties": {
                 "axis": "z", "waterlogged": "false",
             }}],
             "blocks": [{"pos": pos, "state": index} for pos, index in (

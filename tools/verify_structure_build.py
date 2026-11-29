@@ -25,15 +25,15 @@ _RESOURCES = "src/generated/main/resources"
 # without depending on gzip headers or the converter to supply expected bytes.
 _NBT_DIGESTS = {
     "axis_sample": {
-        "8c73633aceb57552772a6d55703b142fed3f5383ed1d06dcbfe25f64bc8d6833": 0,
-        "49feb1b32dae76f4d25a9a2f4e6af4dd6607b8d6f5cb23f694b8446ec52df66a": 90,
+        "6483bb5ab9828b1bb231d3d8c201ce4adcb7625f4d77e9717b9469bd1ed4e028": 0,
+        "da7b0eb102cc139f16f203c97a15decfb4a993d84229a167b68e285527d3e6b4": 90,
     },
     "nested/stone_sample": {
-        "8efe3e3f77f143c82337c0ccf9d9f1cbda7ee1e2cb999db525c168317f536c7d": 0,
-        "0bf78d66abb121eaa79c7e62be374b25ccfd777a0a1fd40ef69a58f2a66001d0": 90,
+        "8d27101125c6f149dcc6f8a48351ab7642d0ba4ef2f319ea0eb838d91d49f2a5": 0,
+        "1995597dc7d2f57a780aa344d21fcbdd4fa821ca0bb3d552ed400ef90b37de56": 90,
     },
 }
-_MAX_NBT_BYTES = 337  # Larger of the two uncompressed fixture templates.
+_MAX_NBT_BYTES = 331  # Larger of the two uncompressed fixture templates.
 
 
 def _template_rotation(jar, project, entry, digests):

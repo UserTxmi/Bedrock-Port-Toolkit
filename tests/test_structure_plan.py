@@ -110,10 +110,10 @@ class StructurePlanTests(unittest.TestCase):
         for name, property_ in ((b'minecraft:obsidian', None), (b'minecraft:air', None),
                                 (b'minecraft:bone_block', (b'axis', b'z')),
                                 (b'minecraft:carved_pumpkin', (b'facing', b'east'))):
-            expected += b'\x08\0\x04Name' + struct.pack('>H', len(name)) + name
+            expected += b'\x08\0\x02id' + struct.pack('>H', len(name)) + name
             if property_:
                 key, value = property_
-                expected += (b'\x0a\0\x0aProperties\x08' + struct.pack('>H', len(key)) + key
+                expected += (b'\x0a\0\x0aproperties\x08' + struct.pack('>H', len(key)) + key
                              + struct.pack('>H', len(value)) + value + b'\0')
             expected += b'\0'
         expected += b'\x09\0\x06blocks\x0a' + struct.pack('>i', 5)
