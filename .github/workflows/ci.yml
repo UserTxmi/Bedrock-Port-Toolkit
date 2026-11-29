@@ -19,6 +19,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Set a disposable Gradle user home
+        shell: bash
+        run: printf 'GRADLE_USER_HOME=%s\n' "$RUNNER_TEMP/bedrock-port-gradle" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.8.2'
@@ -49,3 +52,22 @@ jobs:
             gradle -p "$output" -I "$overlay/overlay.gradle" build runGameTest
             python -B -m tools.verify_structure_build "$output"
           done
+      - name: Verify natural ore generation in fresh Overworld chunks
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.world_fixture build "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input/ore-lab" "$scratch/candidate"
+          python -B -m tests.world_fixture prepare "$scratch/candidate" "$scratch/control"
+          if ! python -B -m tools.warm_worldgen_probe "$scratch/candidate" "$scratch/warm.log" --cache "$GRADLE_USER_HOME"; then
+            if [[ -f "$scratch/warm.log" ]]; then tail -n 120 "$scratch/warm.log"; fi
+            exit 1
+          fi
+          if ! python -B -m tests.worldgen_probe run "$scratch/candidate" "$scratch/control" "$scratch/evidence" --cache "$GRADLE_USER_HOME"; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.worldgen_probe check "$scratch/evidence"

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Emit Java 26.3 worldgen for a bounded subset of Bedrock ore and single-block
+  features and their placement rules. Custom biomes, trees, complex feature
+  graphs, and natural structure placement still require manual work.
+- Add a CI check for natural ore generation with an original Bedrock fixture
+  and matched control in fresh normal Java Overworld chunks. Keep the existing
+  fixture and structure checks. See the [README](README.md#convert-and-validate-world-generation)
+  to reproduce the sample; it does not establish seed parity, exact distribution,
+  or natural generation for other families.
+
 ## 0.3.2
 
 - Read Bedrock manifest format 3 alongside format 2, including mixed-format

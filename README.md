@@ -82,7 +82,7 @@ NBT emission is not proof of placement. Generated server GameTests check that
 Minecraft loads and places eligible templates (at most 16 blocks per axis).
 The independent Structure Lab oracle also checks specific coordinates, block
 states, and air versus omitted cells. These checks do not establish fidelity
-for arbitrary templates. Natural world generation is out of scope.
+for arbitrary templates or natural structure spawning.
 
 ### Compare conversion coverage and time
 
@@ -96,6 +96,43 @@ The JSON reports automatic, manual, unsupported, and emitted counts on the same
 input and denominator, both overall and for structures. Missing entries count
 as unsupported. It also reports the change in automatic coverage in percentage
 points and median elapsed conversion time, excluding Gradle and Minecraft.
+
+## Convert and validate world generation
+
+The converter emits Java 26.3 configured features for supported ore veins and
+simple single-block placement. Supported feature rules attach them to reviewed
+vanilla Overworld or desert biomes, with bounded attempt counts, uniform chunk
+scatter, and supported height or heightmap placement. Bedrock and Java can
+produce different positions, vein shapes, and densities from the same seed.
+Custom biomes, trees, complex feature graphs, and natural structure placement
+require manual work; a converted NBT template does not establish its worldgen
+anchor or facing. Check the compatibility report for partial and unsupported
+entries and unresolved pack dependencies.
+
+CI runs the original Ore Lab fixture in two fresh, normal Java Overworlds. The
+candidate is the unchanged Bedrock conversion, and the matched control omits
+only the generated biome attachment. This checks natural occurrence of the
+ore marker, not exact distribution or other feature families. With Java 25 and
+Gradle 9.8.2 on PATH, run from the checkout root in a POSIX shell and stop on any
+failure:
+
+```sh
+scratch=$(mktemp -d)
+python -B -m tests.world_fixture build "$scratch/input"
+python -B -m bedrock_port convert "$scratch/input/ore-lab" "$scratch/candidate"
+python -B -m tests.world_fixture prepare "$scratch/candidate" "$scratch/control"
+python -B -m tools.warm_worldgen_probe "$scratch/candidate" "$scratch/warm.log" --cache "$scratch/gradle"
+python -B -m tests.worldgen_probe run "$scratch/candidate" "$scratch/control" "$scratch/evidence" --cache "$scratch/gradle"
+python -B -m tests.worldgen_probe check "$scratch/evidence"
+```
+
+The warm-up resolves Gradle dependencies online in a disposable project copy;
+it does not launch Minecraft. The measured runs are offline and use seed
+`62231`, chunks `x=32..35` and `z=32..35`, and heights `Y=-32..-16`. The check
+requires all 16 chunks per world, at least one emerald block in the candidate,
+and none in the control. The evidence directory retains the two Gradle logs
+and JSON reports. See the [probe README](tests/worldgen_probe_assets/README.md)
+for sampling and cache details.
 
 ## Validate original fixtures
 
