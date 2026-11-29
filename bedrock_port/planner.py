@@ -79,7 +79,8 @@ class Plan:
         totals = Counter(entry.compatibility for entry in self.entries)
         return {"compatibility_totals": {key: totals[key] for key in _COMPATIBILITY},
                 "packs": [{"source": pack.source, "uuid": pack.uuid, "name": pack.name,
-                           "type": pack.kind, "version": list(pack.version),
+                           "type": pack.kind, "version": (pack.version if isinstance(pack.version, str)
+                                                           else list(pack.version)),
                            "dependencies": [uuid for uuid, _ in pack.dependencies],
                            "issues": list(self.pack_issues[pack.uuid])} for pack in self.packs],
                 "entries": [entry.report() for entry in self.entries]}
@@ -114,7 +115,8 @@ def _dependencies(packs):
         for uuid, version in pack.dependencies:
             target = by_id.get(uuid)
             if target is None or version != target.version:
-                issues.append(f"unresolved pack dependency: {uuid} @ {'.'.join(map(str, version))}")
+                label = version if isinstance(version, str) else ".".join(map(str, version))
+                issues.append(f"unresolved pack dependency: {uuid} @ {label}")
             else:
                 links.append(uuid)
         direct[pack.uuid] = links, issues

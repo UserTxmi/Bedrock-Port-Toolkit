@@ -19,10 +19,18 @@ all or part of the entry. Partial conversions are `manual` and list their
 limitations in both the inventory and `emitted` records. Entries not emitted
 have `status: unsupported` and a reason; they can be `manual` or `unsupported`
 in `compatibility`. The legacy `counts.unsupported` counts all non-emitted
-entries; use `compatibility_totals` for the three-way breakdown. Resource packs
-are linked by manifest UUID and version. Invalid or unreadable inputs exit
-with an error. `convert` writes a Fabric project to a separate directory and
-does not run Gradle.
+entries; use `compatibility_totals` for the three-way breakdown. Invalid or
+unreadable inputs exit with an error. `convert` writes a Fabric project to a
+separate directory and does not run Gradle.
+
+Behavior and resource packs can use manifest format 2 or 3, including mixed
+formats in one add-on. Pack dependencies match by UUID and exact version:
+a plain `"2.0.0"` matches `[2, 0, 0]`, while prerelease and build metadata
+are retained and must also match. The inventory reports a version vector
+when possible and otherwise reports the full SemVer string. This is manifest
+reading for inventory and planning, not a Bedrock manifest validator or a
+conversion of custom pack settings. Script modules and script API dependencies
+are reported but not converted.
 
 `inspect` and `convert` share a fixed limit of 65,536 entries per input,
 including directories and members of nested `.mcpack` archives. Size limits

@@ -138,44 +138,77 @@ def _archive(stream, budget):
     return files
 
 
+# Plain versions in the existing vector range share the same identity across
+# formats. Other SemVer strings retain their exact spelling.
+Version = tuple[int, int, int] | str
+
+
 @dataclass(frozen=True)
 class Pack:
     source: str
     uuid: str
     name: str
     kind: str
-    version: tuple[int, int, int]
-    dependencies: tuple[tuple[str, tuple[int, int, int]], ...]
+    version: Version
+    dependencies: tuple[tuple[str, Version], ...]
     issues: tuple[str, ...]
     files: dict[str, bytes]
 
 
-def _uuid(value):
+def _uuid(value, field=None):
     if not isinstance(value, str) or not re.fullmatch(
         r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value
     ):
-        raise InputError("invalid manifest UUID")
+        raise InputError("invalid manifest UUID" if field is None else f"invalid {field}: expected a UUID")
     return str(UUID(value))
 
 
-def _version(value):
-    if (not isinstance(value, list) or len(value) != 3
-            or not all(type(part) is int and 0 <= part <= 2**31 - 1 for part in value)):
+_VERSION_MAX = 2**31 - 1
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+# A prerelease identifier can be numeric (without leading zeroes) or must
+# contain at least one letter or hyphen. Build identifiers allow leading zeroes.
+_PRERELEASE = rf"(?:{_NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_SEMVER = re.compile(
+    rf"({_NUMBER})\.({_NUMBER})\.({_NUMBER})"
+    rf"(?:-{_PRERELEASE}(?:\.{_PRERELEASE})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+
+
+def _version(value, field=None, *, vector=False):
+    if field is not None and isinstance(value, str) and (match := _SEMVER.fullmatch(value)):
+        core = match.groups()
+        if sum(map(len, core)) + 2 == len(value) and all(len(part) <= 10 for part in core):
+            parts = tuple(map(int, core))
+            if all(part <= _VERSION_MAX for part in parts):
+                return parts
+        return value
+    if (field is None or vector) and isinstance(value, list) and len(value) == 3 and all(
+        type(part) is int and 0 <= part <= _VERSION_MAX for part in value
+    ):
+        return tuple(value)
+    if field is None:
         raise InputError("invalid manifest version")
-    return tuple(value)
+    expected = "a version vector or SemVer string" if vector else "a SemVer string"
+    raise InputError(f"invalid {field}: expected {expected}")
 
 
 def _manifest(files, source):
     doc = read_json(files["manifest.json"])
-    if not isinstance(doc, dict) or type(doc.get("format_version")) is not int or doc["format_version"] != 2:
-        raise InputError("expected a version 2 manifest")
+    format_version = doc.get("format_version") if isinstance(doc, dict) else None
+    if type(format_version) is not int or format_version not in (2, 3):
+        raise InputError("expected format_version 2 or 3")
+    v3 = format_version == 3
     header, modules = doc.get("header"), doc.get("modules")
     if not isinstance(header, dict) or not isinstance(header.get("name"), str) or not header["name"].strip():
-        raise InputError("invalid manifest header")
-    if not isinstance(modules, list) or not modules or not all(
-        isinstance(module, dict) and isinstance(module.get("type"), str) for module in modules
-    ):
+        raise InputError("invalid manifest header" if not v3 else "invalid header.name: expected a nonempty string")
+    if not isinstance(modules, list) or not modules:
         raise InputError("invalid manifest modules")
+    for index, module in enumerate(modules):
+        if not isinstance(module, dict) or not isinstance(module.get("type"), str):
+            raise InputError("invalid manifest modules" if not v3 else f"invalid modules[{index}].type: expected a string")
+        if v3:
+            _uuid(module.get("uuid"), f"modules[{index}].uuid")
+            _version(module.get("version"), f"modules[{index}].version")
     kinds = {module["type"] for module in modules}
     primary = kinds & {"data", "resources"}
     if len(primary) > 1:
@@ -186,20 +219,31 @@ def _manifest(files, source):
     if not isinstance(dependencies, list):
         raise InputError("invalid manifest dependencies")
     links = {}
-    for dependency in dependencies:
+    for index, dependency in enumerate(dependencies):
+        field = f"dependencies[{index}]"
         if not isinstance(dependency, dict):
-            raise InputError("invalid manifest dependency")
-        if set(dependency) == {"uuid", "version"}:
-            uuid = _uuid(dependency["uuid"])
+            raise InputError("invalid manifest dependency" if not v3 else f"invalid {field}: expected an object")
+        keys = set(dependency)
+        if keys == {"uuid", "version"} or (v3 and keys == {"uuid"}):
+            uuid = _uuid(dependency["uuid"], f"{field}.uuid" if v3 else None)
             if uuid in links:
                 raise InputError(f"duplicate manifest dependency: {uuid}")
-            links[uuid] = _version(dependency["version"])
-        elif set(dependency) == {"module_name", "version"} and isinstance(dependency["module_name"], str):
+            links[uuid] = _version(dependency.get("version"), f"{field}.version" if v3 else None, vector=v3)
+        elif (keys == {"module_name", "version"} or (v3 and keys == {"module_name"})) and isinstance(
+            dependency["module_name"], str
+        ) and (not v3 or dependency["module_name"].strip()):
+            if v3:
+                _version(dependency.get("version"), f"{field}.version")
             issues.append(f"unsupported module dependency: {dependency['module_name']}")
         else:
-            raise InputError("invalid manifest dependency")
-    return Pack(source, _uuid(header.get("uuid")), header["name"], kind,
-                _version(header.get("version")), tuple(sorted(links.items())), tuple(issues), files)
+            raise InputError("invalid manifest dependency" if not v3 else
+                             f"invalid {field}: expected a UUID or nonempty module_name with a version")
+    uuid = _uuid(header.get("uuid"), "header.uuid" if v3 else None)
+    version = _version(header.get("version"), "header.version" if v3 else None)
+    if v3 and (primary or "min_engine_version" in header):
+        _version(header.get("min_engine_version"), "header.min_engine_version")
+    return Pack(source, uuid, header["name"], kind, version,
+                tuple(sorted(links.items())), tuple(issues), files)
 
 
 def _packs(files, container):

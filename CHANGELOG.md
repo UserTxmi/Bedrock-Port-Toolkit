@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+- Read Bedrock manifest format 3 alongside format 2, including mixed-format
+  behavior/resource packs in `.mcaddon` files. Match pack dependencies by UUID
+  and version, preserving SemVer prerelease and build metadata.
+- Report malformed version fields and keep unsupported script modules and API
+  dependencies visible in the inventory. No scripts or pack settings are converted.
+
 ## 0.3.1
 
 - Raised the shared input limit for `inspect` and `convert` to 65,536 entries,
