@@ -58,8 +58,11 @@ class IndividualEligibilityTests(unittest.TestCase):
         }))
         self.write("Art/Nested/scripts/main.js", "// Original fixture; no Java counterpart.\n")
         self.write("Logic/features/vein.json", self.ore("claylab:vein", "claylab:tile"))
+        self.write("Logic/features/wrapper.json", {"format_version": "1.13.0", "minecraft:aggregate_feature": {
+            "description": {"identifier": "claylab:wrapper"}, "features": ["claylab:vein"],
+        }})
         rule = native_surface_rule()
-        rule["minecraft:feature_rules"]["description"]["places_feature"] = "claylab:vein"
+        rule["minecraft:feature_rules"]["description"]["places_feature"] = "claylab:wrapper"
         self.write("Logic/feature_rules/vein.json", rule)
         self.change("Logic/items/minerals/chip.json", lambda doc: doc["minecraft:item"]["components"].update({
             "minecraft:glint": True,
@@ -82,8 +85,8 @@ class IndividualEligibilityTests(unittest.TestCase):
                 "status": "blocked", "script_blockers": [{"pack_uuid": rp["uuid"], "reason": blocker}],
                 "script_side_effects": "unknown", "parity": "not_verified",
             })
-        self.assertEqual(report["compatibility_totals"], {"automatic": 0, "manual": 1, "unsupported": 6})
-        self.assertEqual(report["individual_eligibility_totals"], {"eligible": 1, "partial": 2, "manual": 0, "unsupported": 3})
+        self.assertEqual(report["compatibility_totals"], {"automatic": 0, "manual": 1, "unsupported": 7})
+        self.assertEqual(report["individual_eligibility_totals"], {"eligible": 1, "partial": 3, "manual": 0, "unsupported": 3})
         rows = {row["source"]: row for row in report["entries"]}
         unaffected = rows.pop(independent)
         self.assertNotIn("individual_eligibility", unaffected)
@@ -94,6 +97,7 @@ class IndividualEligibilityTests(unittest.TestCase):
             "Logic/items/minerals/chip.json": ("unsupported", "unsupported components: minecraft:glint"),
             "Logic/recipes/tile.json": ("unsupported", "unresolved recipe item: claylab:chip"),
             "Logic/features/vein.json": ("partial", None),
+            "Logic/features/wrapper.json": ("partial", None),
             "Logic/feature_rules/vein.json": ("partial", None),
         }
         self.assertEqual(set(rows), set(diagnoses))
@@ -106,12 +110,12 @@ class IndividualEligibilityTests(unittest.TestCase):
                 self.assertEqual((eligibility["basis"], eligibility["status"], eligibility.get("reason")),
                                  ("declarative_only", status, reason))
                 if status == "partial":
-                    self.assertTrue(eligibility["limitations"])
+                    self.assertTrue(any("vein shape" in text for text in eligibility["limitations"]))
                     self.assertEqual(row["data"]["emission"], "not_planned")
         output = self.root / "fabric"
         conversion = self.cli("convert", output)
         self.assertEqual(conversion["inventory"], report)
-        self.assertEqual(conversion["counts"], {"emitted": 1, "planned": 1, "unsupported": 6})
+        self.assertEqual(conversion["counts"], {"emitted": 1, "planned": 1, "unsupported": 7})
         self.assertEqual([(row["id"], row["type"]) for row in conversion["emitted"]],
                          [("unrelated:vein", "world_feature")])
         self.assertEqual([p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()
@@ -163,8 +167,7 @@ class IndividualEligibilityTests(unittest.TestCase):
             rule["minecraft:feature_rules"]["description"].update(
                 identifier=f"claylab:{target}_rule", places_feature=f"claylab:{target}")
             self.write(f"Logic/feature_rules/{target}.json", rule)
-        # The exact graph diagnostics must survive the script-only counterfactual, including the
-        # compound cycle once the shared world planner supports that family.
+        # The exact graph diagnostics must survive the script-only counterfactual.
         clean = {row["source"]: row for row in self.cli("inspect")["entries"] if row["type"] in {
             "world_feature", "feature_rule",
         }}
@@ -175,6 +178,8 @@ class IndividualEligibilityTests(unittest.TestCase):
         self.assertEqual(clean["Logic/features/broken.json"]["reason"], "unsupported ore_feature fields: unexpected")
         self.assertEqual(clean["Logic/feature_rules/duplicate.json"]["reason"],
                          "unresolved configured feature: claylab:duplicate (duplicate world_feature identifier: claylab:duplicate)")
+        self.assertIn("cyclic configured feature dependency", clean["Logic/features/cycle.json"]["reason"])
+        self.assertIn("cyclic configured feature dependency", clean["Logic/feature_rules/cycle.json"]["reason"])
         self.change(self.bp, lambda doc: doc["dependencies"].append({
             "module_name": "@minecraft/server", "version": "2.0.0",
         }))

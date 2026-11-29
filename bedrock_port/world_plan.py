@@ -1,22 +1,22 @@
 """Plan the bounded worldgen subset against pack-visible converted registries."""
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import re
 
 from .reader import InputError, read_json, safe_path
 from .structure_states import CustomBlockDependency, JavaBlockState, translate_palette_entry
+from .world_composition import COMPOSITION_KINDS, plan_composition
 from .world_features import FeatureTranslation, translate_feature
+from .world_graph import FeatureGraph, MAX_FEATURE_WORK, WORK_REASON
 from .world_rules import _identifier as _world_identifier, plan_feature_rule
+from .world_trees import TreeTranslation, translate_tree
 
 
 WORLD_KINDS = {"world_feature": "features", "feature_rule": "feature_rules", "biome": "biomes"}
 _FOLDERS = {folder: kind for kind, folder in WORLD_KINDS.items()}
 _VERSION = re.compile(r"1\.[0-9]+\.[0-9]+")
 _COMPOUND = {
-    "minecraft:aggregate_feature": "parallel child placement and failure handling",
     "minecraft:sequence_feature": "ordered child placement and failure handling",
-    "minecraft:weighted_random_feature": "weighted selection and each child feature",
-    "minecraft:scatter_feature": "scatter distribution and its child feature",
     "minecraft:search_feature": "search bounds, traversal and its child feature",
     "minecraft:vegetation_patch_feature": "patch surface, ground replacement and vegetation child placement",
     "minecraft:conditional_list_feature": "conditions, selection order and child features",
@@ -30,6 +30,18 @@ _VANILLA_DEFAULTS = {
 }
 # Whole-block identities for single-block predicates, independent of Java's snowy state.
 _SINGLE_BLOCK_MATCHES = {"minecraft:grass_block", "minecraft:dirt", "minecraft:podzol"}
+# Explicit default providers only: unqualified states are not inferred from
+# legacy log/leaves aliases. Java 26.3 has these same IDs and an oak axis=y.
+_TREE_DEFAULTS = {
+    "minecraft:oak_log": {"axis": "y"}, "minecraft:oak_leaves": {},
+    "minecraft:dirt": {}, "minecraft:coarse_dirt": {},
+}
+
+
+@dataclass(frozen=True)
+class _PortableTree(TreeTranslation):
+    # Emission eligibility is separate from the entry's partial fidelity.
+    runtime: None = None
 
 
 def read_world_definition(definition, raw, folder):
@@ -114,9 +126,30 @@ def _feature(definition, allowed, blocks, structures):
         # NBT and CLI rotation do not certify the worldgen anchor or facing.
         return None
 
-    resolve_placement = resolve_single_block_placement if key == "minecraft:single_block_feature" else resolve_block
-    result = translate_feature(definition.document, resolve_block=resolve_placement,
-                               resolve_structure=resolve_structure, resolve_single_block_match=resolve_single_block_match)
+    def resolve_tree_block(name, states):
+        if not states and name in _TREE_DEFAULTS:
+            return JavaBlockState(name, _TREE_DEFAULTS[name])
+        return resolve_block(name, states)
+
+    def resolve_tree_match(name, states):
+        if not states and name in _SINGLE_BLOCK_MATCHES:
+            return JavaBlockState(name, {})
+        return resolve_tree_block(name, states)
+
+    if key == "minecraft:tree_feature":
+        tree = translate_tree(definition.document, resolve_block=resolve_tree_block, resolve_match=resolve_tree_match)
+        status = "automatic" if tree.reason is None else tree.status
+        result = _PortableTree(tree.identifier, status, tree.configured_feature, tree.reason, tree.limitations)
+    elif key in COMPOSITION_KINDS:
+        # Validate and emit with identity IDs, then verify every required child
+        # against the owner's visible registry before exposing any plan.
+        result = plan_composition(definition.document, resolve_feature=lambda identifier: identifier)
+    else:
+        resolve_placement = resolve_single_block_placement if key == "minecraft:single_block_feature" else resolve_block
+        result = translate_feature(definition.document, resolve_block=resolve_placement,
+                                   resolve_structure=resolve_structure, resolve_single_block_match=resolve_single_block_match)
+    if key in COMPOSITION_KINDS and result.dependencies:
+        template["dependencies"] = list(result.dependencies)
     if (key in _COMPOUND and result.identifier is not None and result.status == "unsupported"
             and result.reason == f"configured feature type is not translated: {key}"):
         result = FeatureTranslation(result.identifier, "manual", reason=f"Recreate {_COMPOUND[key]} in Java.")
@@ -125,8 +158,8 @@ def _feature(definition, allowed, blocks, structures):
             result = replace(result, reason=f"{result.reason} ({block_problem})")
         return definition.entry(world_feature=result, reason=result.reason, manual=result.status == "manual",
                                 data=_data(definition, **template))
-    limitations = (_ORE_LIMITATION,) if key == "minecraft:ore_feature" else ()
-    return definition.entry(world_feature=result, data=_data(definition, emission="planned"),
+    limitations = (_ORE_LIMITATION,) if key == "minecraft:ore_feature" else getattr(result, "limitations", ())
+    return definition.entry(world_feature=result, data=_data(definition, emission="planned", **template),
                             manual=bool(limitations), limitations=limitations)
 
 
@@ -141,20 +174,23 @@ def _biome(definition):
 
 
 def _rule(definition, features, allowed):
-    dependency_problem = None
+    target, work, dependency_problem = None, 0, None
 
     def resolve_feature(identifier):
-        nonlocal dependency_problem
-        entry, dependency_problem = _lookup(features, identifier, allowed)
-        return entry.id if entry is not None else None
+        nonlocal target, work, dependency_problem
+        target, work, dependency_problem = features.resolve(identifier, allowed)
+        return target.id if target is not None else None
 
     result = plan_feature_rule(definition.document, resolve_feature)
+    if result.reason is None and definition.body["distribution"]["iterations"] * work > MAX_FEATURE_WORK:
+        result = replace(result, reason=WORK_REASON, placed_feature=None)
     if result.reason is not None:
         if dependency_problem:
             result = replace(result, reason=f"{result.reason} ({dependency_problem})")
         return definition.entry(world_rule=result, reason=result.reason, manual=result.id is not None,
                                 data=_data(definition))
-    return definition.entry(world_rule=result, manual=True, limitations=result.limitations,
+    limitations = tuple(dict.fromkeys((*result.limitations, *target.limitations)))
+    return definition.entry(world_rule=replace(result, limitations=limitations), manual=True, limitations=limitations,
                             data=_data(definition, emission="planned", attachment="planned", feature_id=result.feature_id,
                                        biome_selector=result.biome_selector,
                                        generation_step=result.generation_step, dimension=result.dimension))
@@ -163,7 +199,7 @@ def _rule(definition, features, allowed):
 def plan_world(definitions, indices, entries, closures, issues):
     if not indices:
         return
-    blocks, structures, features = defaultdict(list), defaultdict(list), defaultdict(list)
+    blocks, structures = defaultdict(list), defaultdict(list)
     for index, entry in entries.items():
         definition = definitions[index]
         if entry.id is None or definition.pack.kind != "data":
@@ -184,7 +220,7 @@ def plan_world(definitions, indices, entries, closures, issues):
             if parent := outputs.get((kind, path)):
                 conflicts.update(((kind, parent), (kind, identifier)))
 
-    rules, attached = [], set()
+    features, rules, attached = [], [], set()
     for index in indices:
         definition = definitions[index]
         kind, identifier, uuid = definition.kind, definition.id, definition.pack.uuid
@@ -194,6 +230,8 @@ def plan_world(definitions, indices, entries, closures, issues):
                 reason = f"duplicate {kind} identifier: {identifier}"
             elif (kind, identifier) in conflicts:
                 reason = f"conflicting Java {kind} output: {identifier}"
+            elif kind == "world_feature" and identifier.startswith("minecraft:"):
+                reason = "description.identifier must be a custom namespaced feature ID"
             elif kind != "biome":
                 namespace, name = identifier.split(":", 1)
                 registry = "feature" if kind == "world_feature" else "placed_feature"
@@ -213,11 +251,12 @@ def plan_world(definitions, indices, entries, closures, issues):
             rules.append(index)
             continue
         entries[index] = entry
-        if kind == "world_feature" and identifier is not None:
-            features[identifier].append(entry)
+        if kind == "world_feature":
+            features.append(index)
+    graph = FeatureGraph(definitions, entries, features, closures)
     for index in rules:
         definition = definitions[index]
-        entry = _rule(definition, features, closures[definition.pack.uuid])
+        entry = _rule(definition, graph, closures[definition.pack.uuid])
         entries[index] = entry
         if entry.reason is None:
             attached.add(entry.world_rule.feature_id)

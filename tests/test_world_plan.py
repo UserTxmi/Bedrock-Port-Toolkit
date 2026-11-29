@@ -125,8 +125,8 @@ class WorldPlanTests(unittest.TestCase):
 
         cases = (
             ("biomes/underground/dunes.json", "biome", "crystal_dunes", "manual", "register a Java biome"),
-            ("features/trees/acacia.json", "tree_feature", "dry_acacia", "manual", "trunk, canopy, and growth"),
-            ("features/choices.json", "weighted_random_feature", "choice", "manual", "weighted selection"),
+            ("features/trees/acacia.json", "tree_feature", "dry_acacia", "manual", "expected exactly one pine_canopy or fancy_canopy"),
+            ("features/choices.json", "weighted_random_feature", "choice", "unsupported", "features must be a nonempty array"),
             ("features/unknown.json", "invented_feature", "unknown", "unsupported", "configured feature type is not translated"),
         )
         for path, kind, name, _, _ in cases:
