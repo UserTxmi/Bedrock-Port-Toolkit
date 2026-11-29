@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.1
+
+- Emit bounded straight-trunk pine/fancy trees and weighted, scatter, and
+  aggregate feature graphs as partial conversions. Required blocks and child
+  features must resolve; missing, unsupported, and cyclic dependencies block
+  emission. Java foliage, placement, and aggregate order can differ.
+- Report declarative `individual_eligibility` separately from whole-pack script
+  blockers without changing conversion of the original input.
+- Add the original Grove Circuit fresh-Overworld candidate/control check to CI.
+  The check targets the fixture's tree layout, fixed offsets, both weighted
+  branches, and `first_failure` behavior, not branch frequencies or Bedrock parity.
+  See the [worldgen README](README.md#convert-and-validate-world-generation).
+
 ## 0.4.0
 
 - Emit Java 26.3 worldgen for a bounded subset of Bedrock ore and single-block

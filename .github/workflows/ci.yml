@@ -71,3 +71,17 @@ jobs:
             exit 1
           fi
           python -B -m tests.worldgen_probe check "$scratch/evidence"
+      - name: Verify Grove Circuit in fresh Overworld chunks
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m bedrock_port convert tests/graph_probe_assets/fixture "$scratch/candidate" > "$scratch/conversion.json"
+          python -B -m tests.graph_probe source "$scratch/candidate"
+          if ! python -B -m tests.graph_probe run "$scratch/candidate" "$scratch/evidence" --cache "$GRADLE_USER_HOME"; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.graph_probe check "$scratch/evidence"

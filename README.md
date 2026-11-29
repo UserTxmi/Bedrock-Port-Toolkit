@@ -104,10 +104,49 @@ simple single-block placement. Supported feature rules attach them to reviewed
 vanilla Overworld or desert biomes, with bounded attempt counts, uniform chunk
 scatter, and supported height or heightmap placement. Bedrock and Java can
 produce different positions, vein shapes, and densities from the same seed.
-Custom biomes, trees, complex feature graphs, and natural structure placement
-require manual work; a converted NBT template does not establish its worldgen
-anchor or facing. Check the compatibility report for partial and unsupported
-entries and unresolved pack dependencies.
+
+Version 0.4.1 also emits bounded trees and feature compositions as partial
+conversions (`compatibility: manual`, `status: planned` when emitted):
+
+- `tree_feature`: straight trunks with fixed or ranged heights up to 15
+  blocks, pine or fancy canopies, one explicit soil block, and whole-block
+  ground and replacement lists. Replacement must allow air; non-air
+  pass-through, roots, and other canopy types are not translated. Java
+  foliage, replacement checks, and survival can differ.
+- `weighted_random_feature`: up to 256 children with positive integer weights
+  totaling at most 2,147,483,647.
+- `scatter_feature`: 0–4,096 attempts, fixed or inclusive uniform integer
+  offsets within −16…16 per axis, and one whole-percent or exact rational
+  chance per invocation (reduced denominator at most 2,147,483,647). Molang,
+  floor projection, and other distributions are not translated.
+- `aggregate_feature`: up to 256 children with `none`, `first_success`, or
+  `first_failure`; the early-out modes use generated Java runtime code. Java
+  attempts children in list order, which Bedrock does not guarantee.
+
+Required blocks and child features must resolve in the owning pack or through
+its manifest dependencies. Missing, unsupported, or cyclic dependencies block
+the affected graph; depth is capped at 32 and invocation work at 65,536 per
+decoration origin. Custom biomes and natural structure placement still require
+manual work; a converted NBT template does not establish its anchor or facing.
+
+### Individual eligibility and pack blockers
+
+For affected entries, `inspect` and `convert` report `individual_eligibility`
+with `basis: declarative_only`, `status` (`eligible`, `partial`, `manual`,
+or `unsupported`), and a `reason` or `limitations` when applicable.
+`individual_eligibility_totals` counts these diagnoses separately from
+`compatibility_totals`. A pack with recognized script blockers has a
+`whole_pack` report: `status: blocked`, `script_blockers` (source `pack_uuid`
+and `reason`), `script_side_effects: unknown`, and `parity: not_verified`.
+
+The diagnosis rechecks the original content with only recognized script
+manifest blockers set aside; it still enforces required dependencies and does
+not change what `convert` emits from the unchanged original. Running the
+converter on a copy with script declarations removed is a separate diagnostic
+on modified input, not evidence that the original converts or works without
+its scripts.
+
+### Fresh Overworld checks
 
 CI runs the original Ore Lab fixture in two fresh, normal Java Overworlds. The
 candidate is the unchanged Bedrock conversion, and the matched control omits
@@ -133,6 +172,14 @@ requires all 16 chunks per world, at least one emerald block in the candidate,
 and none in the control. The evidence directory retains the two Gradle logs
 and JSON reports. See the [probe README](tests/worldgen_probe_assets/README.md)
 for sampling and cache details.
+
+CI also converts the original [Grove Circuit fixture](tests/graph_probe_assets/README.md),
+checks the generated sources, then runs the native probe offline using the same
+warmed Gradle home. The probe checks JAR contents and loading separately from
+natural generation in four fresh, matched normal Overworld chunks. Its control
+omits only the biome attachment. The marker check targets the tree layout,
+fixed scatter offsets, both weighted choices, and the `first_failure` path; it
+does not measure branch frequencies, leaf survival, or Bedrock parity.
 
 ## Validate original fixtures
 
