@@ -1,16 +1,19 @@
 """Render the planner's supported subset as a standalone Fabric project."""
 import json
 
+from .biome_native import biome_resources, custom_rule_resources
 from .block_rules import render_registration, render_resources
+from .custom_biomes import CustomBiomePlan, CustomBiomeRulePlan
 from .equipment import render_equipment_item_model, render_equipment_registration
 from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
                        gametest_files, generated_id, recipe_payload)
-from .ownership import AGGREGATE_HELPER, GENERATED, worldgen_id, write_project
+from .ownership import GENERATED, RUNTIME_HELPERS, worldgen_id, write_project
 from .planner import _identifier
 from .reader import InputError
 from .structure_gametest import structure_id
 from .world_composition import CompositionPlan
-from .world_composition_native import AGGREGATE_RUNTIME, AGGREGATE_TYPE
+from .template_native import TEMPLATE_TYPE
+from .template_placement import TemplatePlacementPlan
 from .world_features import FeatureTranslation
 from .world_rules import FeatureRulePlan, _identifier as _worldgen_identifier
 
@@ -149,20 +152,34 @@ import net.minecraft.world.level.levelgen.GenerationStep;
 """
 
 
-def _attach_feature(identifier, rule):
+def _validate_rule(identifier, rule):
     error = f"invalid placed feature plan: {identifier}"
     if (not isinstance(rule, FeatureRulePlan) or rule.status != "planned" or rule.id != identifier
             or not isinstance(rule.placed_feature, dict) or rule.feature_id != rule.placed_feature.get("feature")
             or not isinstance(rule.placed_feature.get("placement"), list)
-            or not isinstance(rule.biome_selector, str) or rule.dimension != "minecraft:overworld"
+            or rule.dimension != "minecraft:overworld"
             or rule.generation_step not in ("UNDERGROUND_ORES", "VEGETAL_DECORATION")):
         raise InputError(error)
-    tag = rule.biome_selector.startswith("#")
     try:
-        biome = _worldgen_identifier(rule.biome_selector.removeprefix("#"), error)
         _worldgen_identifier(rule.feature_id, error)
+        if isinstance(rule, CustomBiomeRulePlan):
+            if not isinstance(rule.biome_ids, tuple) or not rule.biome_ids or rule.biome_selector is not None:
+                raise ValueError(error)
+            for biome in rule.biome_ids:
+                _worldgen_identifier(biome, error, placed=True)
+            if tuple(sorted(set(rule.biome_ids))) != rule.biome_ids:
+                raise ValueError(error)
+        elif isinstance(rule.biome_selector, str):
+            _worldgen_identifier(rule.biome_selector.removeprefix("#"), error)
+        else:
+            raise ValueError(error)
     except ValueError as exc:
         raise InputError(error) from exc
+
+
+def _attach_feature(identifier, rule):
+    tag = rule.biome_selector.startswith("#")
+    biome = rule.biome_selector.removeprefix("#")
     selector = (f'BiomeSelectors.tag(TagKey.create(Registries.BIOME, Identifier.parse("{biome}")))' if tag
                 else f'BiomeSelectors.includeByKey(ResourceKey.create(Registries.BIOME, Identifier.parse("{biome}")))')
     # This limits biome eligibility, not the dimensions where the modified biome can be reused.
@@ -171,13 +188,14 @@ def _attach_feature(identifier, rule):
             f'ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("{identifier}")));')
 
 
-def _project_files(entries):
+def _project_files(entries, registry_paths):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
     item_registrations = []
     block_registrations = []
     feature_attachments = []
     worldgen_registrations = []
     blocks = {}
+    template_paths = {}
     languages = {}
     walls = []
 
@@ -189,6 +207,11 @@ def _project_files(entries):
 
     def resource(path, value):
         asset(path, _json(value))
+
+    def native_resources(resources):
+        for path, value in resources.items():
+            resource(path, value)
+            registry_paths.add(f"{GENERATED}/resources/{path}")
 
     resource("fabric.mod.json", {"schemaVersion": 1, "id": "bedrock_port_generated",
         "version": "1.0.0", "name": "Bedrock Port Generated", "environment": "*",
@@ -202,6 +225,14 @@ def _project_files(entries):
                 raise InputError(f"missing Java structure NBT: {entry.id}")
             asset(f"data/{namespace}/structure/{name}.nbt", entry.structure_nbt)
             continue
+        if kind == "biome":
+            worldgen_id(entry.id)
+            biome = getattr(entry, "custom_biome", None)
+            if (not isinstance(biome, CustomBiomePlan) or biome.status != "planned"
+                    or biome.id != entry.id or not isinstance(biome.payload, dict)):
+                raise InputError(f"invalid custom biome plan: {entry.id}")
+            native_resources(biome_resources(biome))
+            continue
         if kind in ("world_feature", "feature_rule"):
             namespace, name = worldgen_id(entry.id)
             if kind == "world_feature":
@@ -210,18 +241,34 @@ def _project_files(entries):
                         or feature.identifier != entry.id or not isinstance(feature.configured_feature, dict)):
                     raise InputError(f"invalid configured feature plan: {entry.id}")
                 runtime = getattr(feature, "runtime", None)
-                expected_runtime = (AGGREGATE_RUNTIME if feature.configured_feature.get("type") == AGGREGATE_TYPE
-                                    else None)
-                if runtime != expected_runtime:
+                feature_type = feature.configured_feature.get("type")
+                expected = RUNTIME_HELPERS.get(feature_type) if isinstance(feature_type, str) else None
+                if (runtime != (expected[0] if expected else None)
+                        or (feature_type == TEMPLATE_TYPE and not isinstance(feature, TemplatePlacementPlan))):
                     raise InputError(f"invalid configured feature runtime: {entry.id}")
-                if runtime is not None and AGGREGATE_HELPER not in files:
-                    files[AGGREGATE_HELPER] = AGGREGATE_RUNTIME.java_source.encode()
-                    worldgen_registrations.append(f"        {AGGREGATE_RUNTIME.registration}")
-                resource(f"data/{namespace}/worldgen/feature/{name}.json", feature.configured_feature)
+                if expected is not None:
+                    registered_runtime, helper = expected
+                    if helper not in files:
+                        files[helper] = registered_runtime.java_source.encode()
+                        worldgen_registrations.append(f"        {registered_runtime.registration}")
+                path = f"data/{namespace}/worldgen/feature/{name}.json"
+                if feature_type == TEMPLATE_TYPE:
+                    native_resources({path: feature.configured_feature})
+                    if feature.template_id != feature.configured_feature.get("template"):
+                        raise InputError(f"invalid template reference for configured feature: {entry.id}")
+                    template_namespace, template_name = structure_id(feature.template_id)
+                    template_paths[feature.template_id] = (
+                        f"{GENERATED}/resources/data/{template_namespace}/structure/{template_name}.nbt")
+                else:
+                    resource(path, feature.configured_feature)
             else:
                 rule = entry.world_rule
-                feature_attachments.append(_attach_feature(entry.id, rule))
-                resource(f"data/{namespace}/worldgen/placed_feature/{name}.json", rule.placed_feature)
+                _validate_rule(entry.id, rule)
+                if isinstance(rule, CustomBiomeRulePlan):
+                    native_resources(custom_rule_resources(rule))
+                else:
+                    feature_attachments.append(_attach_feature(entry.id, rule))
+                    resource(f"data/{namespace}/worldgen/placed_feature/{name}.json", rule.placed_feature)
             continue
         namespace, name = generated_id(entry.id)
         data = entry.data
@@ -293,6 +340,11 @@ def _project_files(entries):
         for locale, translation in data["names"].items():
             languages.setdefault((namespace, locale.lower()), {})[f"{kind}.{namespace}.{name}"] = translation
 
+    for identifier, path in template_paths.items():
+        if path not in files:
+            raise InputError(f"missing Java structure NBT: {identifier}")
+        registry_paths.add(path)
+
     # Base blocks must already be registered when the stair constructor reads their state.
     # Iterate sorted entries in passes to support dependency chains without recursing on input.
     registered = set()
@@ -324,10 +376,11 @@ def _project_files(entries):
 def convert_addon(plan, source, output):
     """Render the complete plan before writing and report only successful emissions."""
     planned = plan.planned
-    files = _project_files(planned)
+    registry_paths = set()
+    files = _project_files(planned, registry_paths)
     structure_placements = {}
     files.update(gametest_files(plan, structure_placements=structure_placements))
-    write_project(source, output, files)
+    write_project(source, output, files, registry_paths=registry_paths)
     return {"inventory": plan.report(),
             "counts": {"planned": len(planned), "emitted": len(planned),
                        "unsupported": len(plan.entries) - len(planned)},

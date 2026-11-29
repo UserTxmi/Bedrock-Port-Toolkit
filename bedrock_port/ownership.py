@@ -16,12 +16,16 @@ from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
 from .structure_gametest import PLACEMENT_ARENA, PLACEMENT_SOURCE, PLACEMENT_TEST, structure_id
-from .world_composition_native import AGGREGATE_RUNTIME
+from .template_native import TEMPLATE_RUNTIME, TEMPLATE_TYPE
+from .world_composition_native import AGGREGATE_RUNTIME, AGGREGATE_TYPE
 from .world_rules import _identifier as _worldgen_identifier
 
 
 GENERATED = "src/generated/main"
-AGGREGATE_HELPER = f"{GENERATED}/java/{AGGREGATE_RUNTIME.java_path}"
+RUNTIME_HELPERS = {
+    feature_type: (runtime, f"{GENERATED}/java/{runtime.java_path}")
+    for feature_type, runtime in ((AGGREGATE_TYPE, AGGREGATE_RUNTIME), (TEMPLATE_TYPE, TEMPLATE_RUNTIME))
+}
 _LEDGER = ".bedrock-port-generated.json"
 _MANUAL = ("src/main/java", "src/main/resources")
 _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
@@ -33,7 +37,7 @@ _FIXED_OUTPUTS = {
     "settings.gradle",
     f"{GENERATED}/resources/data/minecraft/tags/block/walls.json",
     f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
-    AGGREGATE_HELPER,
+    *(path for _, path in RUNTIME_HELPERS.values()),
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
@@ -54,16 +58,16 @@ _STRUCTURE_OUTPUTS = (
     re.compile(rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/structure/([^/]+)/(.+)/{PLACEMENT_TEST}\.json"),
 )
 _WORLDGEN_OUTPUT = re.compile(
-    rf"{GENERATED}/resources/data/([^/]+)/worldgen/(?:feature|placed_feature)/(.+)\.json")
+    rf"{GENERATED}/resources/data/([^/]+)/(?:worldgen/(?:biome|feature|placed_feature)|fabric/biome_modifier)/(.+)\.json")
 _NESTED_FILE_OUTPUTS = (_STRUCTURE_NBT_OUTPUT, _WORLDGEN_OUTPUT)
 _LANGUAGE_OUTPUT = re.compile(rf"{GENERATED}/resources/assets/([^/]+)/lang/[a-z]{{2,3}}_[a-z]{{2}}\.json")
 
 
 def worldgen_id(identifier):
-    """Validate authored configured/placed feature IDs for both rendering and ownership."""
+    """Validate authored worldgen registry IDs for both rendering and ownership."""
     message = f"invalid generated worldgen identifier: {identifier!r}"
     try:
-        # Both generated registries reserve the vanilla namespace.
+        # Generated worldgen registries reserve the vanilla namespace.
         _worldgen_identifier(identifier, message, placed=True)
         namespace, name = identifier.split(":", 1)
         if len(name.rsplit("/", 1)[-1] + ".json") <= 255:
@@ -192,7 +196,26 @@ def _replace(path, data):
             scratch.unlink(missing_ok=True)
 
 
-def write_project(source, output, files):
+def _check_manual_collision(root, directory, relative, kind):
+    """Check corresponding source-set paths using actual names on every host."""
+    parts = relative.split("/")
+
+    def visit(directory, index):
+        if not _check(root, directory, directory=True):
+            return
+        name = parts[index].casefold()
+        for child in sorted((root / directory).iterdir()):
+            if child.name.casefold() != name:
+                continue
+            path = child.relative_to(root).as_posix()
+            if index == len(parts) - 1:
+                raise InputError(f"conflicting generated {kind}: {path!r}")
+            visit(path, index + 1)
+
+    visit(directory, 0)
+
+
+def write_project(source, output, files, *, registry_paths):
     """Write a project after checking all known paths, ownership and fingerprints."""
     output = Path(output)
     if ".." in output.parts or (output.anchor and not output.is_absolute()):
@@ -221,13 +244,11 @@ def write_project(source, output, files):
     _validate_paths(old.keys() | hashes.keys(), expand | collapse)
     for directory in (*_MANUAL, *_GENERATED_ROOTS):
         _check(root, directory, directory=True)
-    if AGGREGATE_HELPER in files:
-        manual_helper = root / _MANUAL[0] / AGGREGATE_RUNTIME.java_path
-        if _check(root, manual_helper.parent.relative_to(root).as_posix(), directory=True):
-            for child in manual_helper.parent.iterdir():
-                if child.name.casefold() == manual_helper.name.casefold():
-                    relative = child.relative_to(root).as_posix()
-                    raise InputError(f"conflicting generated helper: {relative!r}")
+    for runtime, path in RUNTIME_HELPERS.values():
+        if path in files:
+            _check_manual_collision(root, _MANUAL[0], runtime.java_path, "helper")
+    for path in sorted(registry_paths):
+        _check_manual_collision(root, _MANUAL[1], path.removeprefix(f"{GENERATED}/resources/"), "resource")
     directories = set()
     for directory in _GENERATED_ROOTS:
         _check_generated_tree(root, directory, old, directories)
