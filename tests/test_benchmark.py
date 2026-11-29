@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import time
 
+assert Path(__file__).resolve() == Path.cwd() / "bedrock_port" / "__main__.py"
 assert len(sys.argv) == 4 and sys.argv[1] == "convert"
 source, output = map(Path, sys.argv[2:])
 assert not output.exists()
@@ -60,6 +61,7 @@ class CompareVersionsTests(unittest.TestCase):
         cwd = self.scratch / name
         package = cwd / "bedrock_port"
         package.mkdir(parents=True)
+        (package / "__init__.py").touch()
         (package / "__main__.py").write_text(FAKE_CLI, encoding="utf-8")
         return cwd
 
@@ -121,6 +123,14 @@ class CompareVersionsTests(unittest.TestCase):
         self.assertGreaterEqual(data["candidate"]["median_conversion_seconds"], 0.25)
         self.assertAlmostEqual(data["delta"]["median_conversion_seconds"],
                                data["candidate"]["median_conversion_seconds"] - data["baseline"]["median_conversion_seconds"])
+
+    def test_rejects_cli_redirected_outside_candidate_checkout(self):
+        other = self.checkout("other") / "bedrock_port"
+        (other / "__main__.py").write_text(f"print({json.dumps(report())!r})\n", encoding="utf-8")
+        (self.new / "bedrock_port" / "__init__.py").write_text(f"__path__ = [{str(other)!r}]\n", encoding="utf-8")
+        result, _ = self.run_comparison(report(), report())
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "error: candidate run 1: convert exited with code 1\n"))
 
     def test_failed_or_invalid_conversion_returns_no_partial_metrics(self):
         duplicate = entry("structures/room.mcstructure", "structures", "unsupported")

@@ -14,6 +14,22 @@ from bedrock_port.reader import InputError, read_addon, read_json
 
 _CATEGORIES = ("automatic", "manual", "unsupported")
 _ABSENT = ("unsupported", False)
+# Explicitly select the checkout instead of relying on cwd-based lookup or site packages.
+_CHECKOUT_CLI = """
+from importlib.util import find_spec
+from pathlib import Path
+from runpy import run_module
+import sys
+
+checkout = Path(sys.argv.pop(1))
+sys.path.insert(0, str(checkout))
+for name, filename in (("bedrock_port", "__init__.py"), ("bedrock_port.__main__", "__main__.py")):
+    spec = find_spec(name)
+    expected = checkout / "bedrock_port" / filename
+    if spec is None or spec.origin is None or Path(spec.origin).resolve() != expected:
+        sys.exit("bedrock_port CLI must be loaded from the selected checkout")
+run_module("bedrock_port.__main__", run_name="__main__", alter_sys=True)
+"""
 
 
 def _structure_sources(source):
@@ -65,8 +81,8 @@ def _emission_key(row):
 
 def _convert(checkout, source):
     with TemporaryDirectory(prefix="bedrock-port-compare-") as scratch:
-        command = [sys.executable, "-E", "-s", "-B", "-m", "bedrock_port", "convert", str(source),
-                   str(Path(scratch) / "project")]
+        command = [sys.executable, "-I", "-S", "-B", "-c", _CHECKOUT_CLI, str(checkout),
+                   "convert", str(source), str(Path(scratch) / "project")]
         start = perf_counter()
         try:
             result = subprocess.run(command, cwd=checkout, capture_output=True, stdin=subprocess.DEVNULL)
