@@ -1,0 +1,25 @@
+// Init script: add a source set to disposable copies, not to the production project/JAR.
+gradle.rootProject { project ->
+    project.pluginManager.withPlugin('net.fabricmc.fabric-loom') {
+        def assets = new File(System.getenv('WORLDGEN_PROBE_ASSETS'))
+        def probe = project.sourceSets.create('worldgenProbe') {
+            java.setSrcDirs([new File(assets, 'java')])
+            resources.setSrcDirs([new File(assets, 'resources')])
+            compileClasspath += project.sourceSets.main.output + project.sourceSets.main.compileClasspath
+            runtimeClasspath += project.sourceSets.main.runtimeClasspath
+        }
+        project.extensions.getByName('loom').with {
+            mods.create('bedrock_port_worldgen_probe') { sourceSet probe }
+            runs.create('worldgenProbe') {
+                server()
+                source probe
+                mainClass.set('bedrockport.worldgenprobe.BootstrapProbe')
+                runDir 'probe-run'
+                ideConfigGenerated false
+                vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+                property 'bedrockport.probe.seed', '62231'
+                property 'bedrockport.probe.marker', System.getenv('WORLDGEN_PROBE_MARKER')
+            }
+        }
+    }
+}
