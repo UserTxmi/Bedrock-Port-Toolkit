@@ -8,6 +8,7 @@ import zlib
 
 from . import eligibility
 from .block_rules import BlockPlan, plan_block
+from .custom_biomes import CustomBiomePlan
 from .equipment import EquipmentPlan, plan_equipment
 from .reader import InputError, Pack, read_addon, read_json, safe_path
 from .recipe_loot import convert_block_loot, convert_recipe
@@ -45,6 +46,7 @@ class Entry:
     structure_nbt: bytes | None = field(default=None, repr=False)
     world_feature: FeatureTranslation | None = None
     world_rule: FeatureRulePlan | None = None
+    custom_biome: CustomBiomePlan | None = None
 
     @property
     def compatibility(self) -> str:

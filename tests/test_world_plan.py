@@ -124,13 +124,13 @@ class WorldPlanTests(unittest.TestCase):
                 "description": {"identifier": f"ore_lab:{identifier}"}, **fields}}
 
         cases = (
-            ("biomes/underground/dunes.json", "biome", "crystal_dunes", "manual", "register a Java biome"),
             ("features/trees/acacia.json", "tree_feature", "dry_acacia", "manual", "expected exactly one pine_canopy or fancy_canopy"),
             ("features/choices.json", "weighted_random_feature", "choice", "unsupported", "features must be a nonempty array"),
             ("features/unknown.json", "invented_feature", "unknown", "unsupported", "configured feature type is not translated"),
         )
         for path, kind, name, _, _ in cases:
-            self.write(path, definition(kind, name, **({"components": {}} if kind == "biome" else {})))
+            self.write(path, definition(kind, name))
+        self.write("biomes/underground/dunes.json", definition("biome", "crystal_dunes", components={}))
         self.write("structures/ore_lab/vault.mcstructure", encode_structure(
             (2, 1, 1), [("minecraft:obsidian", {})], {(0, 0, 0): 0}))
         self.write("features/vault.json", definition("structure_template_feature", "vault_feature",
@@ -145,18 +145,22 @@ class WorldPlanTests(unittest.TestCase):
         for path, kind, name, compatibility, diagnostic in cases:
             row = rows[path]
             self.assertEqual((row["id"], row["type"], row["status"], row["compatibility"]),
-                             (f"ore_lab:{name}", "biome" if kind == "biome" else "world_feature", "unsupported", compatibility))
+                             (f"ore_lab:{name}", "world_feature", "unsupported", compatibility))
             self.assertIn(diagnostic, row["reason"])
-        self.assertEqual(rows["features/vault.json"]["data"]["template_candidate"], "ore_lab:vault")
-        self.assertIn("verified Java anchor and facing", rows["features/vault.json"]["reason"])
-        self.assertIn("native template placement cannot enforce grounded", rows["features/grounded.json"]["reason"])
+        biome = rows["biomes/underground/dunes.json"]
+        self.assertEqual((biome["type"], biome["status"], biome["data"]["availability"]),
+                         ("biome", "planned", "registry_only"))
+        for path in ("features/vault.json", "features/grounded.json"):
+            row = rows[path]
+            self.assertEqual((row["status"], row["compatibility"], row["data"]["template_id"]),
+                             ("planned", "manual", "ore_lab:vault"))
         self.assertEqual(rows["feature_rules/emerald_rule.json"]["reason"], "unmapped biome tag: crystal_dunes")
         self.assertEqual(rows["features/emerald_vein.json"]["data"]["attachment"], "not_planned")
         self.assertEqual(rows["feature_rules/emerald_rule.json"]["data"]["emission"], "not_planned")
         output = self.root / "negative"
         converted = self.cli("convert", self.source, output)
         self.assertEqual(converted["inventory"], report)
-        self.assertEqual(converted["counts"], {"planned": 2, "emitted": 2, "unsupported": 7})
+        self.assertEqual(converted["counts"], {"planned": 5, "emitted": 5, "unsupported": 4})
         self.assertFalse(any("/placed_feature/" in name for name in self.snapshot(output)))
         java, = output.rglob("GeneratedMod.java")
         self.assertNotIn("BiomeModifications.addFeature", java.read_text(encoding="utf-8"))

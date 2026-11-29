@@ -1,10 +1,11 @@
 """Plan the bounded worldgen subset against pack-visible converted registries."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-import re
 
+from .custom_biomes import CustomBiomeResolver, plan_custom_biome, plan_custom_biome_rule
 from .reader import InputError, read_json, safe_path
 from .structure_states import CustomBlockDependency, JavaBlockState, translate_palette_entry
+from .template_placement import TEMPLATE_KIND, plan_template_placement
 from .world_composition import COMPOSITION_KINDS, plan_composition
 from .world_features import FeatureTranslation, translate_feature
 from .world_graph import FeatureGraph, MAX_FEATURE_WORK, WORK_REASON
@@ -14,7 +15,7 @@ from .world_trees import TreeTranslation, translate_tree
 
 WORLD_KINDS = {"world_feature": "features", "feature_rule": "feature_rules", "biome": "biomes"}
 _FOLDERS = {folder: kind for kind, folder in WORLD_KINDS.items()}
-_VERSION = re.compile(r"1\.[0-9]+\.[0-9]+")
+_WORLDGEN_REGISTRIES = {"world_feature": "feature", "feature_rule": "placed_feature", "biome": "biome"}
 _GRAPH_FAMILIES = COMPOSITION_KINDS | {"minecraft:tree_feature"}
 _COMPOUND = {
     "minecraft:sequence_feature": "ordered child placement and failure handling",
@@ -118,15 +119,6 @@ def _feature(definition, allowed, blocks, structures):
             return JavaBlockState(name, {})
         return resolve_block(name, states)
 
-    def resolve_structure(name, facing):
-        target, problem = _lookup(structures, name, allowed)
-        if target is not None and target.structure_nbt:
-            template["template_candidate"] = target.id
-        elif problem:
-            template["template_dependency_reason"] = problem
-        # NBT and CLI rotation do not certify the worldgen anchor or facing.
-        return None
-
     def resolve_tree_block(name, states):
         if not states and name in _TREE_DEFAULTS:
             return JavaBlockState(name, _TREE_DEFAULTS[name])
@@ -145,10 +137,16 @@ def _feature(definition, allowed, blocks, structures):
         # Validate and emit with identity IDs, then verify every required child
         # against the owner's visible registry before exposing any plan.
         result = plan_composition(definition.document, resolve_feature=lambda identifier: identifier)
+    elif key == TEMPLATE_KIND:
+        result = plan_template_placement(definition.document,
+                                         resolve_template=lambda name: _lookup(structures, name, allowed),
+                                         resolve_match=resolve_single_block_match)
+        if result.template_id is not None:
+            template.update(template_id=result.template_id, block_dependencies=list(result.block_dependencies))
     else:
         resolve_placement = resolve_single_block_placement if key == "minecraft:single_block_feature" else resolve_block
         result = translate_feature(definition.document, resolve_block=resolve_placement,
-                                   resolve_structure=resolve_structure, resolve_single_block_match=resolve_single_block_match)
+                                   resolve_single_block_match=resolve_single_block_match)
     if key in COMPOSITION_KINDS and result.dependencies:
         template["dependencies"] = list(result.dependencies)
     if (key in _COMPOUND and result.identifier is not None and result.status == "unsupported"
@@ -165,16 +163,67 @@ def _feature(definition, allowed, blocks, structures):
 
 
 def _biome(definition):
-    version = definition.document.get("format_version")
-    if (not isinstance(version, str) or not _VERSION.fullmatch(version) or definition.id is None
-            or definition.id.startswith("minecraft:") or not isinstance(definition.body.get("components"), dict)):
-        return definition.entry(reason="expected a custom minecraft:biome with a supported format and components",
-                                data=_data(definition))
-    return definition.entry(reason="Manually register a Java biome and recreate its climate, terrain, surfaces and tag membership.",
-                            manual=True, data=_data(definition))
+    plan = plan_custom_biome(definition.document)
+    return definition.entry(custom_biome=plan, reason=plan.reason, manual=plan.reason is None,
+                            limitations=plan.limitations,
+                            data=_data(definition, emission="planned" if plan.reason is None else "not_planned",
+                                       availability=plan.availability, tags=list(plan.tags)))
 
 
-def _rule(definition, features, allowed):
+def _biome_declarations(definition):
+    # Index authored membership even for rejected declarations. Otherwise a tag
+    # could silently drop an ineligible member (or route to a vanilla tag).
+    components = definition.body.get("components") if isinstance(definition.body, dict) else None
+    component = components.get("minecraft:tags") if isinstance(components, dict) else None
+    tags = component.get("tags") if isinstance(component, dict) else None
+    if isinstance(tags, list):
+        yield from dict.fromkeys(tag for tag in tags if isinstance(tag, str))
+
+
+def _selector_leaves(expression):
+    pending, budget = [(expression, 0)], 256
+    while pending:
+        clause, depth = pending.pop()
+        budget -= 1
+        if budget < 0 or depth > 8:
+            return
+        if isinstance(clause, list) and len(clause) == 1:
+            pending.append((clause[0], depth + 1))
+        elif isinstance(clause, dict):
+            if clause.keys() in ({"any_of"}, {"all_of"}):
+                children = next(iter(clause.values()))
+                if isinstance(children, list) and len(children) <= budget:
+                    pending.extend((child, depth + 1) for child in reversed(children))
+            elif isinstance(clause.get("value"), str):
+                yield clause.get("test"), clause["value"]
+
+
+class _ScopedBiomeResolver(CustomBiomeResolver):
+    def __init__(self, references, declarations, allowed):
+        plans, self.problem = {}, None
+        for test, value in references:
+            for entry in declarations.get((test, value), ()):
+                label = "tag" if test == "has_biome_tag" else "identifier"
+                if entry.pack_uuid not in allowed:
+                    self.problem = f"{entry.id} is not visible through manifest dependencies"
+                elif entry.reason is not None:
+                    self.problem = f"{entry.id}: {entry.reason}"
+                else:
+                    plans[entry.id] = entry.custom_biome
+                    continue
+                self.problem = f"unresolved custom biome {label}: {value} ({self.problem})"
+                break
+            if self.problem:
+                break
+        super().__init__(plans.values())
+
+    def select(self, expression):
+        if self.problem:
+            raise ValueError(self.problem)
+        return super().select(expression)
+
+
+def _rule(definition, features, allowed, biomes):
     target, work, dependency_problem = None, 0, None
 
     def resolve_feature(identifier):
@@ -182,19 +231,28 @@ def _rule(definition, features, allowed):
         target, work, dependency_problem = features.resolve(identifier, allowed)
         return target.id if target is not None else None
 
-    result = plan_feature_rule(definition.document, resolve_feature)
+    conditions = definition.body.get("conditions") if isinstance(definition.body, dict) else None
+    expression = conditions.get("minecraft:biome_filter") if isinstance(conditions, dict) else None
+    references = tuple(dict.fromkeys((test, value) for test, value in _selector_leaves(expression)
+                                     if test in ("has_biome_tag", "is_biome")))
+    custom = any(test == "is_biome" or (test, value) in biomes for test, value in references)
+    if custom:
+        result = plan_custom_biome_rule(definition.document, resolve_feature,
+                                        _ScopedBiomeResolver(references, biomes, allowed))
+    else:
+        result = plan_feature_rule(definition.document, resolve_feature)
     if result.reason is None and definition.body["distribution"]["iterations"] * work > MAX_FEATURE_WORK:
-        result = replace(result, reason=WORK_REASON, placed_feature=None)
+        result = type(result)(result.id, reason=WORK_REASON)
     if result.reason is not None:
         if dependency_problem:
             result = replace(result, reason=f"{result.reason} ({dependency_problem})")
         return definition.entry(world_rule=result, reason=result.reason, manual=result.id is not None,
                                 data=_data(definition))
     limitations = tuple(dict.fromkeys((*result.limitations, *target.limitations)))
+    selector = {"biome_ids": list(result.biome_ids)} if custom else {"biome_selector": result.biome_selector}
     return definition.entry(world_rule=replace(result, limitations=limitations), manual=True, limitations=limitations,
                             data=_data(definition, emission="planned", attachment="planned", feature_id=result.feature_id,
-                                       biome_selector=result.biome_selector,
-                                       generation_step=result.generation_step, dimension=result.dimension))
+                                       generation_step=result.generation_step, dimension=result.dimension, **selector))
 
 
 def plan_world(definitions, indices, entries, closures, issues):
@@ -212,7 +270,7 @@ def plan_world(definitions, indices, entries, closures, issues):
 
     duplicate_keys = Counter((definitions[index].kind, definitions[index].id) for index in indices)
     outputs = {(kind, identifier.replace(":", "/", 1) + ".json"): identifier
-               for kind, identifier in duplicate_keys if identifier is not None and kind != "biome"}
+               for kind, identifier in duplicate_keys if identifier is not None}
     conflicts = set()
     for (kind, path), identifier in outputs.items():
         # An ID ending in .json can collide with a parent directory of another ID.
@@ -222,6 +280,7 @@ def plan_world(definitions, indices, entries, closures, issues):
                 conflicts.update(((kind, parent), (kind, identifier)))
 
     features, rules, attached = [], [], set()
+    biomes = defaultdict(list)
     for index in indices:
         definition = definitions[index]
         kind, identifier, uuid = definition.kind, definition.id, definition.pack.uuid
@@ -235,9 +294,9 @@ def plan_world(definitions, indices, entries, closures, issues):
                   and not definition.document.keys().isdisjoint(_GRAPH_FAMILIES)):
                 # Legacy translators already reject vanilla IDs in their own validation order.
                 reason = "description.identifier must be a custom namespaced feature ID"
-            elif kind != "biome":
+            else:
                 namespace, name = identifier.split(":", 1)
-                registry = "feature" if kind == "world_feature" else "placed_feature"
+                registry = _WORLDGEN_REGISTRIES[kind]
                 try:
                     safe_path(f"src/generated/main/resources/data/{namespace}/worldgen/{registry}/{name}.json")
                     if len(name.rsplit("/", 1)[-1] + ".json") > 255:
@@ -256,10 +315,15 @@ def plan_world(definitions, indices, entries, closures, issues):
         entries[index] = entry
         if kind == "world_feature":
             features.append(index)
+        elif kind == "biome":
+            if identifier is not None:
+                biomes["is_biome", identifier].append(entry)
+            for tag in _biome_declarations(definition):
+                biomes["has_biome_tag", tag].append(entry)
     graph = FeatureGraph(definitions, entries, features, closures)
     for index in rules:
         definition = definitions[index]
-        entry = _rule(definition, graph, closures[definition.pack.uuid])
+        entry = _rule(definition, graph, closures[definition.pack.uuid], biomes)
         entries[index] = entry
         if entry.reason is None:
             attached.add(entry.world_rule.feature_id)

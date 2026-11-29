@@ -2,11 +2,14 @@
 from collections import defaultdict
 from dataclasses import replace
 from graphlib import CycleError, TopologicalSorter
+from math import prod
 
+from .template_placement import TemplatePlacementPlan
 from .world_composition import AGGREGATE, SCATTER, WEIGHTED
 
 
-# Bounds per execution root, not estimates of block changes or generation time.
+# Bounds per execution root. Template searches consume weighted invocations
+# in the same budget as ordinary features, not a separate budget per child.
 MAX_FEATURE_DEPTH = 32
 MAX_FEATURE_WORK = 65_536
 DEPTH_REASON = f"configured feature depth exceeds {MAX_FEATURE_DEPTH}"
@@ -86,6 +89,12 @@ class FeatureGraph:
         targets = [target for target, _ in children.values()]
         depth = 1 + max((self.depth[target] for target in targets), default=0)
         work = expansion = 1
+        if isinstance(entry.world_feature, TemplatePlacementPlan):
+            config = entry.world_feature.configured_feature
+            radius = config.get("adjustment_radius", 0)
+            # Bound footprint scans across the enclosing search square; the
+            # runtime only tests sites inside its circular radius.
+            work = prod(config["size"]) * (2 * radius + 1) ** 2
         if targets:
             kind = entry.data["source_type"]
             # Controls and child IDs were validated by the composition planner.
