@@ -6,6 +6,7 @@ import re
 import struct
 import zlib
 
+from . import eligibility
 from .block_rules import BlockPlan, plan_block
 from .equipment import EquipmentPlan, plan_equipment
 from .reader import InputError, Pack, read_addon, read_json, safe_path
@@ -75,6 +76,8 @@ class Plan:
     packs: tuple[Pack, ...]
     entries: tuple[Entry, ...]
     pack_issues: dict[str, tuple[str, ...]]
+    script_blockers: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    individual_eligibility: dict[tuple[str, str], dict] = field(default_factory=dict)
 
     @property
     def planned(self) -> tuple[Entry, ...]:
@@ -82,13 +85,24 @@ class Plan:
 
     def report(self) -> dict:
         totals = Counter(entry.compatibility for entry in self.entries)
-        return {"compatibility_totals": {key: totals[key] for key in _COMPATIBILITY},
-                "packs": [{"source": pack.source, "uuid": pack.uuid, "name": pack.name,
-                           "type": pack.kind, "version": (pack.version if isinstance(pack.version, str)
-                                                           else list(pack.version)),
-                           "dependencies": [uuid for uuid, _ in pack.dependencies],
-                           "issues": list(self.pack_issues[pack.uuid])} for pack in self.packs],
-                "entries": [entry.report() for entry in self.entries]}
+        report = {"compatibility_totals": {key: totals[key] for key in _COMPATIBILITY},
+                  "packs": [{"source": pack.source, "uuid": pack.uuid, "name": pack.name,
+                             "type": pack.kind, "version": (pack.version if isinstance(pack.version, str)
+                                                             else list(pack.version)),
+                             "dependencies": [uuid for uuid, _ in pack.dependencies],
+                             "issues": list(self.pack_issues[pack.uuid])} for pack in self.packs],
+                  "entries": [entry.report() for entry in self.entries]}
+        if self.script_blockers:
+            for pack in report["packs"]:
+                if blockers := self.script_blockers.get(pack["uuid"]):
+                    pack["whole_pack"] = eligibility.pack_report(blockers)
+            individual_totals = Counter()
+            for entry in report["entries"]:
+                if diagnosis := self.individual_eligibility.get((entry["pack_uuid"], entry["source"])):
+                    entry["individual_eligibility"] = diagnosis
+                    individual_totals[diagnosis["status"]] += 1
+            report["individual_eligibility_totals"] = {key: individual_totals[key] for key in eligibility.STATUSES}
+        return report
 
 
 def _require(condition, message):
@@ -577,17 +591,7 @@ def _plan_structures(definitions, structures, entries, closures, issues, rotatio
         entries[index] = definition.entry(**plan_structure(definition.pack.files[definition.path], rotation, lookup_block))
 
 
-def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
-    """Read, inventory and validate a local add-on without writing any files."""
-    if type(rotation) is not int or rotation not in (0, 90, 180, 270):
-        raise InputError("rotation must be 0, 90, 180, or 270 degrees")
-    packs = read_addon(path)
-    closures, issues = _dependencies(packs)
-    definitions = [definition for pack in packs for definition in _definitions(pack)]
-    duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
-                            if d.id is not None and d.pack.kind == "data" and not d.is_structure and not d.is_world)
-    visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
-    resources = _Resources()
+def _plan_entries(definitions, closures, issues, duplicate_ids, visible, resources, rotation):
     entries, entities, recipes, structures, world = {}, {}, [], [], []
     for index, definition in enumerate(definitions):
         if definition.is_world:
@@ -627,5 +631,33 @@ def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
         except InputError as exc:
             entry = definition.entry(reason=str(exc))
         entries[index] = entry
-    return Plan(packs, tuple(entries[index] for index, definition in enumerate(definitions)
-                             if (definition.pack.uuid, definition.path) not in tables), issues)
+    return entries, tables
+
+
+def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
+    """Read, inventory and validate a local add-on without writing any files."""
+    if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+        raise InputError("rotation must be 0, 90, 180, or 270 degrees")
+    packs = read_addon(path)
+    closures, issues = _dependencies(packs)
+    definitions = [definition for pack in packs for definition in _definitions(pack)]
+    duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
+                            if d.id is not None and d.pack.kind == "data" and not d.is_structure and not d.is_world)
+    visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
+    resources = _Resources()
+    entries, tables = _plan_entries(definitions, closures, issues, duplicate_ids, visible, resources, rotation)
+    inventory = tuple(entries[index] for index, definition in enumerate(definitions)
+                      if (definition.pack.uuid, definition.path) not in tables)
+    blockers = eligibility.script_blockers(packs, visible)
+    affected = {index: entry for index, entry in entries.items()
+                if blockers and entry.pack_uuid in blockers
+                and (entry.pack_uuid, definitions[index].path) not in tables}
+    diagnoses = {}
+    if affected:
+        # Recheck the same graph once, sharing parsed inputs and keeping conditional payloads out of Plan.planned.
+        static_issues = eligibility.declarative_issues(issues, blockers)
+        static_entries, _ = _plan_entries(definitions, closures, static_issues, duplicate_ids, visible, resources,
+                                           rotation)
+        diagnoses = {(entry.pack_uuid, entry.source): eligibility.individual_report(static_entries[index])
+                     for index, entry in affected.items()}
+    return Plan(packs, inventory, issues, blockers, diagnoses)
