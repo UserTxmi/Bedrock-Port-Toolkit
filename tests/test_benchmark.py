@@ -4,8 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 
+PACK_UUID = "00000000-0000-4000-8000-000000000001"
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_CLI = '''
 import json
@@ -29,9 +31,9 @@ print(report.pop("invalid") if "invalid" in report else json.dumps(report))
 '''
 
 
-def entry(source, kind, compatibility, identifier=None, *, emitted=False):
-    return {"source": source, "type": kind, "compatibility": compatibility, "id": identifier,
-            "status": "planned" if emitted else "unsupported"}
+def entry(source, kind, compatibility, identifier=None, *, emitted=False, pack_uuid=PACK_UUID):
+    return {"source": source, "pack_uuid": pack_uuid, "type": kind, "compatibility": compatibility,
+            "id": identifier, "status": "planned" if emitted else "unsupported"}
 
 
 def report(*entries, **extra):
@@ -51,7 +53,7 @@ class CompareVersionsTests(unittest.TestCase):
             (structures / f"{name}.mcstructure").write_bytes(name.encode())
         (self.source / "manifest.json").write_text(json.dumps({
             "format_version": 2,
-            "header": {"name": "Original fixture", "uuid": "00000000-0000-4000-8000-000000000001", "version": [1, 0, 0]},
+            "header": {"name": "Original fixture", "uuid": PACK_UUID, "version": [1, 0, 0]},
             "modules": [{"type": "data"}],
         }), encoding="utf-8")
         self.old = self.checkout("old")
@@ -101,6 +103,37 @@ class CompareVersionsTests(unittest.TestCase):
                 self.assertEqual(tuple(metrics[key] for key in ("automatic", "manual", "unsupported", "total", "emitted")), values)
                 self.assertAlmostEqual(metrics[coverage], 100 * values[0] / (4 if scope == "all_content" else 3))
         self.assertNotIn("private payload", result.stdout)
+
+    def test_same_display_source_in_nested_and_literal_packs_counts_twice(self):
+        nested_uuid = "00000000-0000-4000-8000-000000000002"
+        literal_uuid = "00000000-0000-4000-8000-000000000003"
+        manifest = json.loads((self.source / "manifest.json").read_text(encoding="utf-8"))
+        path = "structures/shared.mcstructure"
+        manifest["header"]["uuid"] = nested_uuid
+        with ZipFile(self.source / "logic.mcpack", "w") as archive:
+            archive.writestr("bp/manifest.json", json.dumps(manifest))
+            archive.writestr(f"bp/{path}", b"shared")
+        manifest["header"]["uuid"] = literal_uuid
+        literal = self.source / "logic.mcpack!bp"
+        (literal / path).parent.mkdir(parents=True)
+        (literal / path).write_bytes(b"shared")
+        (literal / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        source = f"logic.mcpack!bp/{path}"
+        old = report(entry(source, "structures", "unsupported", pack_uuid=nested_uuid))
+        new = report(entry(source, "structure", "automatic", "test:nested", emitted=True, pack_uuid=nested_uuid),
+                     entry(source, "structure", "manual", "test:literal", emitted=True, pack_uuid=literal_uuid))
+        result, _ = self.run_comparison(old, new)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+        data = json.loads(result.stdout)
+        for scope in ("all_content", "structures"):
+            self.assertEqual(data["baseline"][scope], {"automatic": 0, "manual": 0, "unsupported": 5,
+                                                       "total": 5, "emitted": 0, "automatic_coverage_percent": 0})
+            self.assertEqual(data["candidate"][scope], {"automatic": 1, "manual": 1, "unsupported": 3,
+                                                        "total": 5, "emitted": 2, "automatic_coverage_percent": 20})
+            self.assertEqual(data["delta"][scope], {"automatic": 1, "manual": 1, "unsupported": -2,
+                                                    "total": 0, "emitted": 2,
+                                                    "automatic_coverage_percentage_points": 20})
 
     def test_empty_structure_denominator_is_undefined(self):
         for path in (self.source / "structures").iterdir():

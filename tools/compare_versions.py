@@ -38,7 +38,7 @@ def _structure_sources(source):
     for pack in read_addon(source):
         if pack.kind == "data":
             prefix = "" if pack.source == "." else pack.source + ("" if pack.source.endswith("!") else "/")
-            structures.update(prefix + path for path in pack.files
+            structures.update((pack.uuid, prefix + path) for path in pack.files
                               if path.startswith("structures/") and path.lower().endswith(".mcstructure"))
     return structures
 
@@ -55,16 +55,18 @@ def _report_entries(report):
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid inventory entry")
-        source, category, status = row.get("source"), row.get("compatibility"), row.get("status")
-        if (not isinstance(source, str) or not source or category not in _CATEGORIES
-                or status not in ("planned", "unsupported")):
+        pack_uuid, source = row.get("pack_uuid"), row.get("source")
+        category, status = row.get("compatibility"), row.get("status")
+        if (not isinstance(pack_uuid, str) or not pack_uuid or not isinstance(source, str) or not source
+                or category not in _CATEGORIES or status not in ("planned", "unsupported")):
             raise ValueError("invalid inventory entry")
-        if source in entries:
+        unit = pack_uuid, source
+        if unit in entries:
             raise ValueError("duplicate inventory source")
         generated = status == "planned"
         if (category == "automatic" and not generated) or (category == "unsupported" and generated):
             raise ValueError("inconsistent inventory compatibility and status")
-        entries[source] = category, generated
+        entries[unit] = category, generated
         if generated:
             planned[_emission_key(row)] += 1
     if planned != Counter(_emission_key(row) for row in emitted):
@@ -99,8 +101,8 @@ def _convert(checkout, source):
         return _report_entries(report), elapsed
 
 
-def _metrics(entries, sources):
-    rows = [entries.get(source, _ABSENT) for source in sources]
+def _metrics(entries, units):
+    rows = [entries.get(unit, _ABSENT) for unit in units]
     counts = Counter(category for category, _ in rows)
     total = len(rows)
     return {**{category: counts[category] for category in _CATEGORIES}, "total": total,
@@ -127,9 +129,10 @@ candidate checkout) and keep them and the input unchanged for the whole run.
 Version IDs are labels supplied by the caller; use exact revisions where possible.
 The JSON invocation is an argv list to replay from this tool's checkout.
 
-Both versions use the same content units: the union of inventory source paths
-and all data-pack structures/*.mcstructure paths (including subdirectories).
-Missing units count as unsupported. Each version reports counts for all_content
+Both versions use the same content units: the union of inventory entries and
+all data-pack structures/*.mcstructure files (including subdirectories), keyed
+by pack UUID and source path. Missing units count as unsupported. Each version
+reports counts for all_content
 and the structures subset, plus automatic coverage (%) or null for an empty
 scope. Emitted counts include partial conversions and imply neither verified
 placement/fidelity nor world generation. Timing is the median wall-clock time
@@ -182,7 +185,7 @@ candidate minus baseline; coverage deltas are in percentage points.""",
     result = {"invocation": invocation, "runs": args.runs}
     for side in sides:
         result[side] = {"id": identifiers[side], "median_conversion_seconds": median(times[side]),
-                        **{scope: _metrics(entries[side], names) for scope, names in scopes.items()}}
+                        **{scope: _metrics(entries[side], units) for scope, units in scopes.items()}}
     baseline, candidate = result["baseline"], result["candidate"]
     result["delta"] = {"median_conversion_seconds": (candidate["median_conversion_seconds"]
                                                       - baseline["median_conversion_seconds"]),
