@@ -54,9 +54,16 @@ def read_world_definition(definition, raw, folder):
         if not isinstance(document, dict):
             raise InputError("definition must be an object")
         keys = [key for key in document if key.startswith("minecraft:")]
-        if len(keys) != 1:
-            raise InputError("expected exactly one minecraft definition type")
-        key, = keys
+        if definition.kind == "biome" and "minecraft:biome" in document:
+            # Retain the explicit declaration as evidence even if the envelope
+            # is rejected. Never infer biome identity from another root or the path.
+            key = "minecraft:biome"
+        else:
+            if len(keys) != 1:
+                raise InputError("expected exactly one minecraft definition type")
+            key, = keys
+            if definition.kind == "biome":
+                raise InputError(f"unsupported definition type: {key}")
         body = document[key]
         description = body.get("description") if isinstance(body, dict) else None
         if isinstance(description, dict):
@@ -65,8 +72,9 @@ def read_world_definition(definition, raw, folder):
             except ValueError:
                 pass
         definition.document, definition.body = document, body
-        if ((definition.kind == "biome" and key != "minecraft:biome")
-                or (definition.kind == "feature_rule" and key != "minecraft:feature_rules")):
+        if len(keys) != 1:
+            raise InputError("expected exactly one minecraft definition type")
+        if definition.kind == "feature_rule" and key != "minecraft:feature_rules":
             raise InputError(f"unsupported definition type: {key}")
     except InputError as exc:
         definition.reason = str(exc)
@@ -76,7 +84,8 @@ def _data(definition, *, emission="not_planned", attachment="not_planned", **opt
     data = {"emission": emission, "attachment": attachment, "parity": "not_verified",
             "native_evidence": {"load": "not_run", "natural_generation": "not_run"}, **options}
     if definition.document is not None:
-        data["source_type"] = next(key for key in definition.document if key.startswith("minecraft:"))
+        data["source_type"] = ("minecraft:biome" if definition.kind == "biome"
+                               else next(key for key in definition.document if key.startswith("minecraft:")))
     return data
 
 
@@ -204,10 +213,11 @@ class _ScopedBiomeResolver(CustomBiomeResolver):
         for test, value in references:
             for entry in declarations.get((test, value), ()):
                 label = "tag" if test == "has_biome_tag" else "identifier"
+                member = entry.id or entry.source
                 if entry.pack_uuid not in allowed:
-                    self.problem = f"{entry.id} is not visible through manifest dependencies"
+                    self.problem = f"{member} is not visible through manifest dependencies"
                 elif entry.reason is not None:
-                    self.problem = f"{entry.id}: {entry.reason}"
+                    self.problem = f"{member}: {entry.reason}"
                 else:
                     plans[entry.id] = entry.custom_biome
                     continue

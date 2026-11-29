@@ -165,6 +165,59 @@ class BiomeTemplatePlanTests(unittest.TestCase):
             self.assertEqual(rows[identifier]["reason"], f"conflicting Java biome output: {identifier}")
         self.assertEqual(rows["ore_lab:emerald_rule"]["data"]["attachment"], "not_planned")
 
+    def test_malformed_biome_retains_tag_and_id_for_rejection_only(self):
+        self.biome("biomes/a.json", "ore_lab:dunes", "overworld")
+        self.filter({"test": "has_biome_tag", "value": "overworld"})
+        self.assertEqual(self.rows()["ore_lab:emerald_rule"]["data"]["biome_ids"], ["ore_lab:dunes"])
+        bad_path = "biomes/a.json"
+        biome = json.loads((self.owner / bad_path).read_bytes())
+        # Put the unrecognized root first: only the explicit biome body is evidence.
+        bad = {"minecraft:typo": {}, **biome}
+        self.write(bad_path, bad)
+        self.body["description"]["identifier"] = "ore_lab:desert_rule"
+        self.body["conditions"][self.biome_filter] = {"test": "has_biome_tag", "value": "desert"}
+        self.write("feature_rules/desert.json", self.rule)
+        rows = self.rows()
+        malformed = [row for row in rows.values() if row["source"] == bad_path]
+        self.assertEqual([(row["id"], row["reason"], row["data"]["emission"]) for row in malformed],
+                         [("ore_lab:dunes", "expected exactly one minecraft definition type", "not_planned")])
+        rule = rows["ore_lab:emerald_rule"]
+        self.assertEqual((rule["status"], rule["data"]["attachment"], rule["reason"]),
+                         ("unsupported", "not_planned", "unresolved custom biome tag: overworld "
+                          "(ore_lab:dunes: expected exactly one minecraft definition type)"))
+        self.assertEqual(rows["ore_lab:desert_rule"]["data"]["biome_selector"], "minecraft:desert")
+        output = self.scratch / "fabric"
+        converted = self.cli("convert", self.owner, output)
+        self.assertEqual(converted["counts"], {"planned": 2, "emitted": 2, "unsupported": 2})
+        self.assertEqual({row["id"] for row in converted["emitted"]}, {"ore_lab:emerald_vein", "ore_lab:desert_rule"})
+        self.assertEqual(list(output.rglob("emerald_rule.json")), [])
+        self.assertEqual(list(output.rglob("dunes.json")), [])
+        initializer, = output.rglob("GeneratedMod.java")
+        java = initializer.read_text(encoding="utf-8")
+        self.assertNotIn("minecraft:is_overworld", java)
+        self.assertIn('Identifier.parse("minecraft:desert")', java)
+
+        self.biome("biomes/b.json", "ore_lab:dunes", "dry")
+        self.body["description"]["identifier"] = "ore_lab:emerald_rule"
+        self.filter({"test": "is_biome", "value": "ore_lab:dunes"})
+        report = self.cli("inspect")
+        rows = {row["source"]: row for row in report["entries"]}
+        self.assertEqual(rows["biomes/b.json"]["reason"], "duplicate biome identifier: ore_lab:dunes")
+        self.assertEqual(rows[self.rule_path]["data"]["attachment"], "not_planned")
+
+        # Without a valid ID the known tag is still unsafe, but the filename
+        # must not create a spurious ID collision with the valid biome.
+        bad["minecraft:biome"]["description"]["identifier"] = "ore_lab:../dunes"
+        self.write(bad_path, bad)
+        rows = self.rows()
+        self.assertIsNone(rows[None]["id"])
+        self.assertEqual(rows["ore_lab:emerald_rule"]["data"]["biome_ids"], ["ore_lab:dunes"])
+        self.filter({"test": "has_biome_tag", "value": "overworld"})
+        rule = self.rows()["ore_lab:emerald_rule"]
+        self.assertEqual(rule["reason"], "unresolved custom biome tag: overworld "
+                         "(biomes/a.json: expected exactly one minecraft definition type)")
+        self.assertEqual(rule["data"]["attachment"], "not_planned")
+
     def test_template_requires_visible_valid_encoded_structure(self):
         foreign = self.foreign()
         self.template(foreign)
