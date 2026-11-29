@@ -17,7 +17,7 @@ class InputError(ValueError):
 
 _MEMBER_LIMIT = 16 * 1024 * 1024
 _TOTAL_LIMIT = 128 * 1024 * 1024
-_ENTRY_LIMIT = 4096
+_ENTRY_LIMIT = 65_536
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])", re.IGNORECASE)
 
 
@@ -59,7 +59,7 @@ class _Budget:
         self.entries += 1
         self.size += size
         if self.entries > _ENTRY_LIMIT:
-            raise InputError("input exceeds 4096 entries")
+            raise InputError(f"input exceeds {_ENTRY_LIMIT} entries (including directories and nested archives)")
         if size > _MEMBER_LIMIT:
             raise InputError(f"input member exceeds 16 MiB: {path!r}")
         if self.size > _TOTAL_LIMIT:
@@ -224,7 +224,7 @@ def _packs(files, container):
 
 
 def read_addon(path: str | Path) -> tuple[Pack, ...]:
-    """Read a directory or ZIP-formatted add-on (including one .mcpack layer)."""
+    """Read a directory or ZIP add-on, sharing one input budget with nested .mcpacks."""
     path = Path(path)
     budget = _Budget()
     info = path.lstat()

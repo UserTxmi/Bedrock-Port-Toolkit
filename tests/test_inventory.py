@@ -103,6 +103,34 @@ class InspectTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (1, "", "error: input member exceeds 16 MiB: 'oversized.json'\n"))
 
+    def test_rejects_total_decoded_bytes_across_nested_packs(self):
+        outer = self.root / "large.mcaddon"
+        payload = b"x" * (16 * 1024 * 1024)
+        with zipfile.ZipFile(outer, "w") as output:
+            with zipfile.ZipFile(self.archive) as source:
+                for name in source.namelist():
+                    inner = self.root / Path(name).name
+                    inner.write_bytes(source.read(name))
+                    with zipfile.ZipFile(inner, "a", compression=zipfile.ZIP_DEFLATED) as pack:
+                        for index in range(4):
+                            pack.writestr(f"assets/{index}.bin", payload)
+                    output.write(inner, name)
+        original = outer.read_bytes()
+        result = self.cli("inspect", outer)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "error: input exceeds 128 MiB total\n"))
+        self.assertEqual(outer.read_bytes(), original)
+
+    def test_convert_still_uses_small_addon_inspection(self):
+        output = self.root / "fabric"
+        result = self.cli("convert", self.directory, output)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        report = json.loads(result.stdout)
+        self.assertEqual(result.stdout, json.dumps(report, indent=2, sort_keys=True) + "\n")
+        self.assertEqual(report["inventory"], self.inspect(self.directory))
+        self.assertEqual(report["counts"], {"emitted": 3, "planned": 3, "unsupported": 0})
+        self.assertTrue((output / "build.gradle").is_file())
+
     def test_pack_dependency_version_is_required(self):
         self.change("Logic/manifest.json", lambda value: value["dependencies"][0].update(version=[2, 0, 0]))
         report = self.inspect(self.directory)
