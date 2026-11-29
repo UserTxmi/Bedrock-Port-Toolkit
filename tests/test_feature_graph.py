@@ -140,6 +140,29 @@ class FeatureGraphTests(unittest.TestCase):
         self.assertEqual(conversion["counts"], {"planned": 0, "emitted": 0, "unsupported": 15})
         self.assertEqual(conversion["emitted"], [])
 
+    def test_legacy_version_validation_and_new_family_namespace_guard(self):
+        legacy = feature("ore", "minecraft:former", count=8, replace_rules=[{
+            "places_block": "minecraft:emerald_block", "may_replace": ["minecraft:stone"],
+        }])
+        legacy["format_version"] = "1.abc"
+        self.add("legacy", legacy)
+        self.add("tree", tree("grove:leaf"))
+        self.add("reserved_scatter", scatter("minecraft:scatter_override", "grove:leaf", 1))
+        self.add("reserved_tree", tree("minecraft:tree_override"))
+        report = self.cli("inspect")
+        rows = {row["id"]: row for row in report["entries"]}
+        reasons = {"minecraft:former": "unsupported feature format_version",
+                   "minecraft:scatter_override": "description.identifier must be a custom namespaced feature ID",
+                   "minecraft:tree_override": "description.identifier must be a custom namespaced feature ID"}
+        for identifier, reason in reasons.items():
+            row = rows[identifier]
+            self.assertEqual((row["status"], row["compatibility"], row["reason"], row["data"]["emission"]),
+                             ("unsupported", "unsupported", reason, "not_planned"))
+        conversion = self.cli("convert", self.root / "fabric")
+        self.assertEqual(conversion["inventory"], report)
+        self.assertEqual(conversion["counts"], {"planned": 1, "emitted": 1, "unsupported": 3})
+        self.assertEqual([row["id"] for row in conversion["emitted"]], ["grove:leaf"])
+
     def test_cross_pack_edges_use_the_owners_visibility_regardless_of_pack_order(self):
         # The local rule sees both foreign packs; the intermediate feature sees only its own links.
         for middle, leaf in (("A-Middle", "Z-Leaf"), ("Z-Middle", "A-Leaf")):

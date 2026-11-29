@@ -15,6 +15,7 @@ from .world_trees import TreeTranslation, translate_tree
 WORLD_KINDS = {"world_feature": "features", "feature_rule": "feature_rules", "biome": "biomes"}
 _FOLDERS = {folder: kind for kind, folder in WORLD_KINDS.items()}
 _VERSION = re.compile(r"1\.[0-9]+\.[0-9]+")
+_GRAPH_FAMILIES = COMPOSITION_KINDS | {"minecraft:tree_feature"}
 _COMPOUND = {
     "minecraft:sequence_feature": "ordered child placement and failure handling",
     "minecraft:search_feature": "search bounds, traversal and its child feature",
@@ -230,7 +231,9 @@ def plan_world(definitions, indices, entries, closures, issues):
                 reason = f"duplicate {kind} identifier: {identifier}"
             elif (kind, identifier) in conflicts:
                 reason = f"conflicting Java {kind} output: {identifier}"
-            elif kind == "world_feature" and identifier.startswith("minecraft:"):
+            elif (kind == "world_feature" and identifier.startswith("minecraft:")
+                  and not definition.document.keys().isdisjoint(_GRAPH_FAMILIES)):
+                # Legacy translators already reject vanilla IDs in their own validation order.
                 reason = "description.identifier must be a custom namespaced feature ID"
             elif kind != "biome":
                 namespace, name = identifier.split(":", 1)
