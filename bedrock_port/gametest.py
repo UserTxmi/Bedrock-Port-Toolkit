@@ -4,6 +4,8 @@ import re
 
 from .planner import Plan, _identifier
 from .reader import InputError
+from .structure_gametest import (PLACEMENT_ARENA, PLACEMENT_JAVA, PLACEMENT_SOURCE,
+                                 placement_arena_nbt, placement_check)
 
 
 GAMETEST_ROOT = "src/generated/gametest"
@@ -267,10 +269,11 @@ public final class GeneratedGameTests implements ModInitializer {
 """
 
 
-def gametest_files(plan: Plan) -> dict[str, bytes]:
-    """Return project-relative sources and resources for the separate GameTest mod."""
+def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]:
+    """Return server GameTest files and optionally collect per-structure placement status."""
     files = {}
     registrations = []
+    has_placement_checks = False
 
     def resource(path, data):
         files[f"{GAMETEST_ROOT}/resources/{path}"] = (
@@ -281,11 +284,24 @@ def gametest_files(plan: Plan) -> dict[str, bytes]:
         "depends": {"bedrock_port_generated": "*", "fabric-gametest-api-v1": "*"}})
 
     for entry in sorted(plan.planned, key=lambda entry: (entry.kind, entry.id)):
-        namespace, name = generated_id(entry.id)
         kind = entry.kind
         data = entry.data
         max_ticks = 20
-        if kind == "item":
+        arena = "fabric-gametest-api-v1:empty"
+        if kind != "structure":
+            namespace, name = generated_id(entry.id)
+        if kind == "structure":
+            placement = placement_check(entry, GAMETEST_ROOT, GAMETEST_MOD_ID)
+            if structure_placements is not None:
+                structure_placements[entry.id] = placement
+            if placement["status"] == "not_tested":
+                continue
+            test_path = placement["game_test"].split(":", 1)[1]
+            arena = f"{GAMETEST_MOD_ID}:{PLACEMENT_ARENA}"
+            size = ", ".join(map(str, data["size"]))
+            call = f'StructureGameTests.checkPlacement(test, "{entry.id}", {size})'
+            has_placement_checks = True
+        elif kind == "item":
             equipment = equipment_payload(entry)
             if equipment is None:
                 call = f'checkItem(test, "{entry.id}", {data["stack_size"]})'
@@ -333,12 +349,17 @@ def gametest_files(plan: Plan) -> dict[str, bytes]:
                         f'{result}, {count}, {", ".join(ingredients)})')
         else:
             raise InputError(f"unsupported planned kind: {kind}")
-        test_path = f"{kind}/{namespace}/{name}"
+        if kind != "structure":
+            test_path = f"{kind}/{namespace}/{name}"
         registrations.append(f'        register("{test_path}", test -> {call});')
         resource(f"data/{GAMETEST_MOD_ID}/test_instance/{test_path}.json", {
             "type": "minecraft:function", "function": f"{GAMETEST_MOD_ID}:{test_path}",
-            "environment": "minecraft:default", "structure": "fabric-gametest-api-v1:empty", "max_ticks": max_ticks,
+            "environment": "minecraft:default", "structure": arena, "max_ticks": max_ticks,
         })
+
+    if has_placement_checks:
+        files[f"{GAMETEST_ROOT}/java/{PLACEMENT_SOURCE}"] = PLACEMENT_JAVA
+        files[f"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/structure/{PLACEMENT_ARENA}.nbt"] = placement_arena_nbt()
 
     java_path = _ENTRYPOINT.replace(".", "/")
     files[f"{GAMETEST_ROOT}/java/{java_path}.java"] = (

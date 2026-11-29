@@ -8,6 +8,7 @@ from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_p
 from .ownership import GENERATED, write_project
 from .planner import _identifier
 from .reader import InputError
+from .structure_gametest import structure_id
 
 
 _SETTINGS = """\
@@ -158,9 +159,15 @@ def _project_files(entries):
         "entrypoints": {"main": ["bedrockport.generated.GeneratedMod"]},
         "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1"}})
     for entry in sorted(entries, key=lambda entry: (entry.kind, entry.id)):
+        kind = entry.kind
+        if kind == "structure":
+            namespace, name = structure_id(entry.id)
+            if not isinstance(entry.structure_nbt, bytes) or not entry.structure_nbt:
+                raise InputError(f"missing Java structure NBT: {entry.id}")
+            asset(f"data/{namespace}/structure/{name}.nbt", entry.structure_nbt)
+            continue
         namespace, name = generated_id(entry.id)
         data = entry.data
-        kind = entry.kind
         if kind == "recipe_shaped":
             resource(f"data/{namespace}/recipe/{name}.json", {"type": "minecraft:crafting_shaped",
                 "pattern": data["pattern"], "key": data["key"],
@@ -260,11 +267,14 @@ def convert_addon(plan, source, output):
     """Render the complete plan before writing and report only successful emissions."""
     planned = plan.planned
     files = _project_files(planned)
-    files.update(gametest_files(plan))
+    structure_placements = {}
+    files.update(gametest_files(plan, structure_placements=structure_placements))
     write_project(source, output, files)
     return {"inventory": plan.report(),
             "counts": {"planned": len(planned), "emitted": len(planned),
                        "unsupported": len(plan.entries) - len(planned)},
             "emitted": [{"type": entry.kind, "id": entry.id,
-                         **({"limitations": list(entry.limitations)} if getattr(entry, "limitations", ()) else {})}
+                         **({"limitations": list(entry.limitations)} if getattr(entry, "limitations", ()) else {}),
+                         **({"placement_validation": structure_placements[entry.id]}
+                            if entry.kind == "structure" else {})}
                         for entry in planned]}

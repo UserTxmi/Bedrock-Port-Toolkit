@@ -15,6 +15,7 @@ from .block_rules import PILLAR_HORIZONTAL_MODELS
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
+from .structure_gametest import PLACEMENT_ARENA, PLACEMENT_SOURCE, PLACEMENT_TEST, structure_id
 
 
 GENERATED = "src/generated/main"
@@ -32,6 +33,8 @@ _FIXED_OUTPUTS = {
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
+    f"{GAMETEST_ROOT}/java/{PLACEMENT_SOURCE}",
+    f"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/structure/{PLACEMENT_ARENA}.nbt",
 }
 _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GENERATED}/resources/assets/([^/]+)/(?:items|blockstates|models/(?:item|block|{PILLAR_HORIZONTAL_MODELS}))/([^/]+)\.json",
@@ -40,6 +43,10 @@ _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
     r"(?:item|item_equipment|block|block_pillar|block_slab|block_stairs|block_wall|"
     r"recipe_shaped|recipe_shapeless|recipe_furnace)/([^/]+)/([^/]+)\.json",
+)))
+_STRUCTURE_OUTPUTS = tuple(map(re.compile, (
+    rf"{GENERATED}/resources/data/([^/]+)/structure/(.+)\.nbt",
+    rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/structure/([^/]+)/(.+)/{PLACEMENT_TEST}\.json",
 )))
 _LANGUAGE_OUTPUT = re.compile(rf"{GENERATED}/resources/assets/([^/]+)/lang/[a-z]{{2,3}}_[a-z]{{2}}\.json")
 
@@ -52,6 +59,14 @@ def _managed(path):
         if match:
             namespace, name = match.groups()
             return namespace != "minecraft" and _identifier(f"{namespace}:{name}")
+    for pattern in _STRUCTURE_OUTPUTS:
+        match = pattern.fullmatch(path)
+        if match:
+            try:
+                structure_id(f"{match[1]}:{match[2]}")
+            except InputError:
+                return False
+            return True
     match = _LANGUAGE_OUTPUT.fullmatch(path)
     return match is not None and match[1] != "minecraft" and _identifier(f"{match[1]}:_")
 
