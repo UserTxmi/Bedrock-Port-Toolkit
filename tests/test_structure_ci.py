@@ -1,3 +1,4 @@
+import gzip
 from pathlib import Path
 import subprocess
 import sys
@@ -5,7 +6,10 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
+from tests.structure_fixture import build
 
+
+_RESOURCES = "src/generated/main/resources"
 _REPORT = "build/test-results/gameTest/results.xml"
 _JAR = "build/libs/bedrock-port-generated-1.0.0.jar"
 _NAMES = (
@@ -21,6 +25,25 @@ _TEMPLATES = (
 
 
 class StructureBuildVerificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        source = build(root / "input")
+        cls.templates = {}
+        for rotation in (0, 90):
+            project = root / f"java-{rotation}"
+            result = cls.cli("bedrock_port", "convert", source, project, "--rotation", rotation)
+            if (result.returncode, result.stderr) != (0, ""):
+                raise AssertionError(f"fixture conversion failed: {result.returncode}: {result.stderr}")
+            cls.templates[rotation] = {path: (project / _RESOURCES / path).read_bytes() for path in _TEMPLATES}
+
+    @staticmethod
+    def cli(module, *args):
+        return subprocess.run([sys.executable, "-B", "-m", module, *map(str, args)],
+                              cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -30,6 +53,7 @@ class StructureBuildVerificationTests(unittest.TestCase):
         self.report.parent.mkdir(parents=True)
         self.jar.parent.mkdir(parents=True)
         self.write_report()
+        self.write_templates(self.templates[0])
         self.write_jar()
 
     def write_report(self, names=_NAMES, *, outcome=None):
@@ -41,20 +65,27 @@ class StructureBuildVerificationTests(unittest.TestCase):
         self.report.write_text(f'<testsuite><testsuite time="3.002">{"".join(cases)}</testsuite></testsuite>',
                                encoding="utf-8")
 
-    def write_jar(self, paths=_TEMPLATES, *, metadata='{"id":"bedrock_port_generated"}'):
+    def write_templates(self, entries):
+        for entry, data in entries.items():
+            path = self.project / _RESOURCES / entry
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def write_jar(self, paths=_TEMPLATES, *, metadata='{"id":"bedrock_port_generated"}', entries=None):
+        if entries is None:
+            entries = self.templates[0]
         with ZipFile(self.jar, "w") as jar:
             jar.writestr("fabric.mod.json", metadata)
             jar.writestr("bedrockport/generated/GeneratedMod.class", b"")
             for path in paths:
-                jar.writestr(path, b"fixture")
+                jar.writestr(path, entries.get(path, b""))
 
     def verify(self, error=None):
         def snapshot():
             return {path: path.read_bytes() for path in self.project.rglob("*") if path.is_file()}
 
         before = snapshot()
-        result = subprocess.run([sys.executable, "-B", "-m", "tools.verify_structure_build", str(self.project)],
-                                cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+        result = self.cli("tools.verify_structure_build", self.project)
         self.assertEqual(snapshot(), before)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (1, "", f"{error}\n") if error else
@@ -62,7 +93,53 @@ class StructureBuildVerificationTests(unittest.TestCase):
 
     def test_exact_passing_fabric_report_and_production_jar(self):
         self.write_report(tuple(reversed(_NAMES)))
-        self.verify()
+        for rotation, entries in self.templates.items():
+            with self.subTest(rotation=rotation):
+                self.write_templates(entries)
+                self.write_jar(entries=entries)
+                self.verify()
+
+    def test_requires_each_packaged_template_to_match_the_generated_bytes(self):
+        for entry in _TEMPLATES:
+            with self.subTest(entry=entry):
+                entries = self.templates[0].copy()
+                # Same Java NBT, but not the same generated gzip bytes.
+                entries[entry] = gzip.compress(gzip.decompress(entries[entry]), mtime=1)
+                self.write_jar(entries=entries)
+                self.verify(f"{_JAR}: {entry} does not match the generated resource")
+
+    def test_requires_each_generated_template(self):
+        for entry in _TEMPLATES:
+            with self.subTest(entry=entry):
+                self.write_templates(self.templates[0])
+                (self.project / _RESOURCES / entry).unlink()
+                self.verify(f"{_RESOURCES}/{entry}: generated resource is missing")
+
+    def test_rejects_matching_but_invalid_fixture_payloads(self):
+        for entry, other in (_TEMPLATES, _TEMPLATES[::-1]):
+            valid = self.templates[0][entry]
+            for bad in (b"fixture", valid[:-1], gzip.compress(b"fixture"), self.templates[0][other]):
+                with self.subTest(entry=entry, data=bad):
+                    entries = dict(self.templates[0], **{entry: bad})
+                    self.write_templates(entries)
+                    self.write_jar(entries=entries)
+                    self.verify(f"{_JAR}: {entry} is not expected Structure Lab Java gzip NBT")
+
+    def test_rejects_templates_from_different_rotations(self):
+        entries = {entry: self.templates[rotation][entry] for entry, rotation in zip(_TEMPLATES, (0, 90))}
+        self.write_templates(entries)
+        self.write_jar(entries=entries)
+        self.verify(f"{_JAR}: Structure Lab templates must be from the same rotation")
+
+    def test_rejects_corrupt_jar_and_template_entry(self):
+        self.jar.write_bytes(b"not a ZIP file")
+        self.verify(f"{_JAR}: invalid JAR")
+        self.write_jar()
+        payload = self.templates[0][_TEMPLATES[0]]
+        archive = self.jar.read_bytes()
+        self.assertEqual(archive.count(payload), 1)
+        self.jar.write_bytes(archive.replace(payload, bytes([payload[0] ^ 1]) + payload[1:]))
+        self.verify(f"{_JAR}: invalid JAR")
 
     def test_rejects_wrong_or_missing_cases(self):
         for names in ((), _NAMES[:-1], (*_NAMES, "extra"), (*_NAMES[:-1], _NAMES[0]),
