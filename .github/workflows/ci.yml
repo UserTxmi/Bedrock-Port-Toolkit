@@ -1,0 +1,37 @@
+name: CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -B -m unittest discover
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+      - name: Build and verify both generated fixtures
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.fixtures "$scratch/fixtures"
+          for fixture in 'clay-lab claylab' 'pixel-kiln.mcaddon pixelkiln'; do
+            read -r input namespace <<< "$fixture"
+            output="$scratch/$namespace"
+            python -B -m bedrock_port convert "$scratch/fixtures/$input" "$output"
+            gradle -p "$output" build runGameTest
+            python -B -m tools.verify_build "$output" "$namespace"
+          done
