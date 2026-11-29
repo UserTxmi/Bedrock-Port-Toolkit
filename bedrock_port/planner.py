@@ -10,6 +10,7 @@ from .block_rules import BlockPlan, plan_block
 from .equipment import EquipmentPlan, plan_equipment
 from .reader import InputError, Pack, read_addon, read_json, safe_path
 from .recipe_loot import convert_block_loot, convert_recipe
+from .vanilla_items import resolve_vanilla_item
 
 
 _ID = re.compile(r"[a-z0-9_][a-z0-9_.-]*:[a-z0-9_][a-z0-9_.-]*")
@@ -35,22 +36,26 @@ class Entry:
     recipe_json: dict | None = None
     loot_json: dict | None = None
     manual: bool = False
+    limitations: tuple[str, ...] = ()
 
     @property
     def compatibility(self) -> str:
-        if self.reason is None:
-            return "automatic"
-        return "manual" if self.manual else "unsupported"
+        if self.manual:
+            return "manual"
+        return "automatic" if self.reason is None else "unsupported"
 
     def report(self):
         value = {"type": self.kind, "id": self.id, "source": self.source, "pack_uuid": self.pack_uuid,
                  "compatibility": self.compatibility}
         if self.reason is None:
             value.update(status="planned", data=self.data)
+            limitations = list(self.limitations)
             if self.data is not None and self.data.get("menu_category") is not None:
-                value["limitations"] = [
+                limitations.append(
                     "Emission does not preserve description.menu_category (creative menu category, group, or visibility)."
-                ]
+                )
+            if limitations:
+                value["limitations"] = limitations
         else:
             value.update(status="unsupported", reason=self.reason)
         return value
@@ -419,6 +424,36 @@ def _visible_item(entities, allowed, identifier):
     return None
 
 
+def _advanced_recipe(definition, resolve_item):
+    document = definition.document
+    limitations = ()
+    if definition.kind == "recipe_shapeless":
+        custom_item = resolve_item
+
+        def resolve_item(identifier):
+            return resolve_vanilla_item(identifier) or custom_item(identifier)
+
+        body = definition.body
+        if "unlock" in body:
+            unlock = body["unlock"]
+            _require(isinstance(unlock, list) and len(unlock) == 1
+                     and isinstance(unlock[0], dict) and unlock[0].keys() == {"item"},
+                     "expected one simple item unlock condition")
+            identifier = unlock[0]["item"]
+            if isinstance(identifier, str) and ":" not in identifier:
+                identifier = f"minecraft:{identifier}"
+            _require(_identifier(identifier), "invalid unlock item identifier")
+            _require(resolve_item(identifier) is not None, f"unresolved unlock item: {identifier}")
+            # The ownership preflight does not reserve advancement paths. Preserve only crafting.
+            document = {**document, "minecraft:recipe_shapeless": {
+                key: value for key, value in body.items() if key != "unlock"
+            }}
+            limitations = ("Java crafting is emitted, but Bedrock unlock conditions are not preserved; "
+                           "recipe-book unlock requires manual implementation.",)
+    _, payload = convert_recipe(document, resolve_item)
+    return definition.entry(data={}, recipe_json=payload, manual=bool(limitations), limitations=limitations)
+
+
 def _resolve_loot(definitions, entries, entities, visible, resources):
     # A drop can refer to its owning block item, or to another block with its own loot.
     # Validate against the provisional registrations, then propagate failed registrations.
@@ -505,8 +540,7 @@ def plan_addon(path: str | Path) -> Plan:
             if definition.kind == "recipe_shaped":
                 entry = _recipe(definition, entities, allowed)
             else:
-                _, payload = convert_recipe(definition.document, lambda id_: _visible_item(entities, allowed, id_))
-                entry = definition.entry(data={}, recipe_json=payload)
+                entry = _advanced_recipe(definition, lambda id_: _visible_item(entities, allowed, id_))
         except InputError as exc:
             entry = definition.entry(reason=str(exc))
         entries[index] = entry

@@ -265,4 +265,6 @@ def convert_addon(plan, source, output):
     return {"inventory": plan.report(),
             "counts": {"planned": len(planned), "emitted": len(planned),
                        "unsupported": len(plan.entries) - len(planned)},
-            "emitted": [{"type": entry.kind, "id": entry.id} for entry in planned]}
+            "emitted": [{"type": entry.kind, "id": entry.id,
+                         **({"limitations": list(entry.limitations)} if getattr(entry, "limitations", ()) else {})}
+                        for entry in planned]}
