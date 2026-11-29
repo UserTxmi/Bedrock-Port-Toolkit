@@ -6,7 +6,7 @@ from .block_rules import _block_id
 
 
 _STATELESS = frozenset(f"minecraft:{name}" for name in (
-    "air", "blackstone", "obsidian", "crying_obsidian", "chiseled_tuff",
+    "air", "stone", "blackstone", "obsidian", "crying_obsidian", "chiseled_tuff",
     "chiseled_tuff_bricks", "polished_tuff", "tuff_bricks",
 ))
 _CARDINAL = ("north", "east", "south", "west")

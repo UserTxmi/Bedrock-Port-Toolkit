@@ -20,7 +20,7 @@ class StructureStateTests(unittest.TestCase):
         def unexpected_lookup(name):
             self.fail(f"looked up vanilla block {name}")
 
-        for name in ("air", "blackstone", "obsidian", "crying_obsidian", "chiseled_tuff",
+        for name in ("air", "stone", "blackstone", "obsidian", "crying_obsidian", "chiseled_tuff",
                      "chiseled_tuff_bricks", "polished_tuff", "tuff_bricks"):
             with self.subTest(name=name):
                 id_ = f"minecraft:{name}"
@@ -35,6 +35,15 @@ class StructureStateTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.manual(states.translate_palette_entry(name, values, resolve_custom=unexpected_lookup), None,
                             f"{name}: no verified vanilla block rule")
+
+    def test_stone_rejects_legacy_stone_type_even_for_plain_stone(self):
+        for variant in ("stone", "granite", "granite_smooth", "diorite", "diorite_smooth",
+                        "andesite", "andesite_smooth"):
+            with self.subTest(variant=variant):
+                values = {"stone_type": variant}
+                self.manual(states.translate_palette_entry("minecraft:stone", values),
+                            "vanilla_stateless", "minecraft:stone: expected no states")
+                self.assertEqual(values, {"stone_type": variant})
 
     def test_bone_requires_verified_deprecated_value_and_axis(self):
         name = "minecraft:bone_block"
