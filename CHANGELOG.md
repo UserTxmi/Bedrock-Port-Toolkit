@@ -9,8 +9,11 @@
 - Report declarative `individual_eligibility` separately from whole-pack script
   blockers without changing conversion of the original input.
 - Add the original Grove Circuit fresh-Overworld candidate/control check to CI.
-  The check targets the fixture's tree layout, fixed offsets, both weighted
-  branches, and `first_failure` behavior, not branch frequencies or Bedrock parity.
+  The check covers tree layout, fixed offsets, both weighted branch markers,
+  and absence of the third-child fallthrough marker. The second child makes
+  zero placement attempts, so the markers cannot distinguish `first_failure`
+  from stopping immediately after the successful first child. The check does
+  not measure branch frequencies or Bedrock parity.
   See the [worldgen README](README.md#convert-and-validate-world-generation).
 
 ## 0.4.0

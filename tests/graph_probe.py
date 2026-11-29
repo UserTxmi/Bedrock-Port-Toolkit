@@ -46,7 +46,8 @@ def _source(candidate):
         raise ValueError("expected one aggregate runtime registration")
 
     # Check the emission necessary for this experiment separately from running Minecraft.
-    # In particular the absent fallthrough marker only means early-out if its child was emitted.
+    # Verify the third child was emitted. An absent fallthrough marker does not
+    # show whether the zero-attempt second child ran.
     def ref(name):
         return f"grove_circuit:{name}"
 

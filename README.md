@@ -177,9 +177,12 @@ CI also converts the original [Grove Circuit fixture](tests/graph_probe_assets/R
 checks the generated sources, then runs the native probe offline using the same
 warmed Gradle home. The probe checks JAR contents and loading separately from
 natural generation in four fresh, matched normal Overworld chunks. Its control
-omits only the biome attachment. The marker check targets the tree layout,
-fixed scatter offsets, both weighted choices, and the `first_failure` path; it
-does not measure branch frequencies, leaf survival, or Bedrock parity.
+omits only the biome attachment. The marker check covers the tree layout,
+fixed scatter offsets, both weighted choices, and absence of the third-child
+fallthrough marker. The second child makes zero placement attempts, so the
+sample cannot distinguish stopping on that failure from stopping immediately
+after the successful first child. It does not measure branch frequencies,
+leaf survival, or Bedrock parity.
 
 ## Validate original fixtures
 
