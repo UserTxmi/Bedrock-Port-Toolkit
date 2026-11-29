@@ -26,6 +26,7 @@ _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
 _FIXED_OUTPUTS = {
     "build.gradle",
     "settings.gradle",
+    f"{GENERATED}/resources/data/minecraft/tags/block/walls.json",
     f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
@@ -33,10 +34,11 @@ _FIXED_OUTPUTS = {
 }
 _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GENERATED}/resources/assets/([^/]+)/(?:items|blockstates|models/(?:item|block))/([^/]+)\.json",
-    rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block)/([^/]+)\.png",
+    rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block|block/pillar_end)/([^/]+)\.png",
     rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|loot_table/blocks)/([^/]+)\.json",
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
-    r"(?:item|block|recipe_shaped)/([^/]+)/([^/]+)\.json",
+    r"(?:item|item_equipment|block|block_pillar|block_slab|block_stairs|block_wall|"
+    r"recipe_shaped|recipe_shapeless|recipe_furnace)/([^/]+)/([^/]+)\.json",
 )))
 _LANGUAGE_OUTPUT = re.compile(rf"{GENERATED}/resources/assets/([^/]+)/lang/[a-z]{{2,3}}_[a-z]{{2}}\.json")
 

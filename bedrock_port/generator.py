@@ -1,8 +1,13 @@
 """Render the planner's supported subset as a standalone Fabric project."""
 import json
 
-from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT, gametest_files
+from .block_rules import render_registration, render_resources
+from .equipment import render_equipment_item_model, render_equipment_registration
+from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
+                       gametest_files, generated_id, recipe_payload)
 from .ownership import GENERATED, write_project
+from .planner import _identifier
+from .reader import InputError
 
 
 _SETTINGS = """\
@@ -79,14 +84,20 @@ dependencies {{
 _MAIN = """\
 package bedrockport.generated;
 
+import java.util.function.Function;
 import net.fabricmc.api.ModInitializer;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 
@@ -104,9 +115,13 @@ public final class GeneratedMod implements ModInitializer {
     }
 
     private static void registerBlock(String namespace, String name) {
+        registerBlock(namespace, name, key -> new Block(BlockBehaviour.Properties.of().setId(key)));
+    }
+
+    private static void registerBlock(String namespace, String name, Function<ResourceKey<Block>, Block> factory) {
         var id = Identifier.fromNamespaceAndPath(namespace, name);
         var blockKey = ResourceKey.create(Registries.BLOCK, id);
-        var block = new Block(BlockBehaviour.Properties.of().setId(blockKey));
+        var block = factory.apply(blockKey);
         Registry.register(BuiltInRegistries.BLOCK, blockKey, block);
         var itemKey = ResourceKey.create(Registries.ITEM, id);
         var item = new BlockItem(block, new Item.Properties().setId(itemKey).useBlockDescriptionPrefix());
@@ -123,49 +138,121 @@ def _json(value):
 
 def _project_files(entries):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
-    registrations = []
+    item_registrations = []
+    block_registrations = []
+    blocks = {}
     languages = {}
+    walls = []
+
+    def asset(path, value):
+        path = f"{GENERATED}/resources/{path}"
+        if path in files:
+            raise InputError(f"conflicting generated path: {path!r}")
+        files[path] = value
 
     def resource(path, value):
-        files[f"{GENERATED}/resources/{path}"] = _json(value)
+        asset(path, _json(value))
 
     resource("fabric.mod.json", {"schemaVersion": 1, "id": "bedrock_port_generated",
         "version": "1.0.0", "name": "Bedrock Port Generated", "environment": "*",
         "entrypoints": {"main": ["bedrockport.generated.GeneratedMod"]},
         "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1"}})
     for entry in sorted(entries, key=lambda entry: (entry.kind, entry.id)):
-        namespace, name = entry.id.split(":")
+        namespace, name = generated_id(entry.id)
         data = entry.data
-        if entry.kind == "recipe_shaped":
+        kind = entry.kind
+        if kind == "recipe_shaped":
             resource(f"data/{namespace}/recipe/{name}.json", {"type": "minecraft:crafting_shaped",
                 "pattern": data["pattern"], "key": data["key"],
                 "result": {"id": data["result"], "count": data["count"]}})
             continue
+        if kind in RECIPE_TYPES:
+            resource(f"data/{namespace}/recipe/{name}.json", recipe_payload(entry))
+            continue
+        if kind not in ("item", "block"):
+            raise InputError(f"unsupported planned kind: {kind}")
 
-        kind = entry.kind
         assets = f"assets/{namespace}"
         model = f"{namespace}:{kind}/{name}"
-        resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
-        files[f"{GENERATED}/resources/{assets}/textures/{kind}/{name}.png"] = entry.texture_bytes
+        block_plan = getattr(entry, "block_plan", None) if kind == "block" else None
+        if block_plan is None:
+            resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
+            asset(f"{assets}/textures/{kind}/{name}.png", entry.texture_bytes)
         if kind == "item":
-            registrations.append(f'        registerItem("{namespace}", "{name}", {data["stack_size"]});')
-            resource(f"{assets}/models/item/{name}.json", {"parent": "minecraft:item/generated",
-                "textures": {"layer0": model}})
+            equipment = equipment_payload(entry)
+            item_model = None
+            if equipment is None:
+                item_registrations.append(f'        registerItem("{namespace}", "{name}", {data["stack_size"]});')
+            else:
+                item_registrations.append(render_equipment_registration(equipment))
+                item_model = render_equipment_item_model(equipment)
+            if item_model is None:
+                item_model = (f"{assets}/models/item/{name}.json", {"parent": "minecraft:item/generated",
+                    "textures": {"layer0": model}})
+            resource(*item_model)
         else:
-            registrations.append(f'        registerBlock("{namespace}", "{name}");')
-            resource(f"{assets}/blockstates/{name}.json", {"variants": {"": {"model": model}}})
-            resource(f"{assets}/models/block/{name}.json", {"parent": "minecraft:block/cube_all",
-                "textures": {"all": model}})
-            resource(f"data/{namespace}/loot_table/blocks/{name}.json", {"type": "minecraft:block", "pools": [{
-                "rolls": 1, "entries": [{"type": "minecraft:item", "name": entry.id}],
-                "conditions": [{"condition": "minecraft:survives_explosion"}]}]})
+            base = None
+            registration = f'        registerBlock("{namespace}", "{name}"'
+            if block_plan is None:
+                resource(f"{assets}/blockstates/{name}.json", {"variants": {"": {"model": model}}})
+                resource(f"{assets}/models/block/{name}.json", {"parent": "minecraft:block/cube_all",
+                    "textures": {"all": model}})
+            else:
+                if (block_plan.status != "planned" or block_plan.id != entry.id
+                        or block_plan.family not in ("pillar", "slab", "stairs", "wall")):
+                    raise InputError(f"invalid block plan: {entry.id}")
+                base = block_plan.base_block
+                if block_plan.family == "stairs" and not _identifier(base):
+                    raise InputError(f"unresolved stair base: {base}")
+                registration += ", blockKey -> " + render_registration(block_plan)
+                textures = getattr(entry, "textures", None) or {}
+                refs = {}
+                for index, key in enumerate(block_plan.texture_keys):
+                    # The atlas key selects bytes, never a generated path or identifier.
+                    location = f"block/{'pillar_end/' if index else ''}{name}"
+                    if not isinstance(textures.get(key), bytes) or not textures[key]:
+                        raise InputError(f"missing block texture: {entry.id}")
+                    refs[key] = f"{namespace}:{location}"
+                    asset(f"{assets}/textures/{location}.png", textures[key])
+                for path, value in render_resources(block_plan, refs).items():
+                    if path == "data/minecraft/tags/block/walls.json":
+                        walls.extend(value["values"])
+                    else:
+                        resource(path, value)
+            blocks[entry.id] = base, registration + ");"
+            loot = getattr(entry, "loot_json", None)
+            if loot is None:
+                loot = {"type": "minecraft:block", "pools": [{"rolls": 1,
+                    "entries": [{"type": "minecraft:item", "name": entry.id}],
+                    "conditions": [{"condition": "minecraft:survives_explosion"}]}]}
+            resource(f"data/{namespace}/loot_table/blocks/{name}.json", loot)
         for locale, translation in data["names"].items():
             languages.setdefault((namespace, locale.lower()), {})[f"{kind}.{namespace}.{name}"] = translation
 
+    # Base blocks must already be registered when the stair constructor reads their state.
+    # Iterate sorted entries in passes to support dependency chains without recursing on input.
+    registered = set()
+    for base, _ in blocks.values():
+        if base is not None and base not in blocks:
+            raise InputError(f"unresolved stair base: {base}")
+    pending = blocks
+    while pending:
+        deferred = {}
+        for identifier, (base, registration) in pending.items():
+            if base is not None and base not in registered:
+                deferred[identifier] = (base, registration)
+            else:
+                block_registrations.append(registration)
+                registered.add(identifier)
+        if len(deferred) == len(pending):
+            raise InputError(f"cyclic stair base: {next(iter(deferred))}")
+        pending = deferred
+    if walls:
+        resource("data/minecraft/tags/block/walls.json", {"replace": False, "values": sorted(walls)})
     for (namespace, locale), translations in languages.items():
         resource(f"assets/{namespace}/lang/{locale}.json", translations)
     files[f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"] = (
-        _MAIN % "\n".join(registrations)).encode()
+        _MAIN % "\n".join(block_registrations + item_registrations)).encode()
     return files
 
 
