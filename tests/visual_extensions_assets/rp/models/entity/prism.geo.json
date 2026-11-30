@@ -1,0 +1,11 @@
+{
+  "format_version": "1.12.0",
+  "minecraft:geometry": [{
+    "description": {"identifier": "geometry.prism_probe", "texture_width": 64, "texture_height": 32},
+    "bones": [
+      {"name": "plate", "pivot": [1, 8, 0], "cubes": [{"origin": [-5, 2, 0], "size": [13.5, 13, 0],
+        "uv": {"north": {"uv": [36, 26], "uv_size": [-32, -22]}}}]},
+      {"name": "needle", "parent": "plate", "pivot": [5, 10, 0], "rotation": [0, 0, 36.86989765]}
+    ]
+  }]
+}

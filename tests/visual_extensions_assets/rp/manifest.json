@@ -1,0 +1,5 @@
+{
+  "format_version": 2,
+  "header": {"name": "Prism Probe", "description": "Original entity validation fixture", "uuid": "fea0f520-bb4b-4b0c-84b4-30be96ad0759", "version": [1, 0, 0], "min_engine_version": [1, 16, 0]},
+  "modules": [{"type": "resources", "uuid": "4d496ea3-b0d5-4c5d-9781-56d5ea2c3dc0", "version": [1, 0, 0]}]
+}

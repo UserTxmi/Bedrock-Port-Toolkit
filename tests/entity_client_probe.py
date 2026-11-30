@@ -24,11 +24,15 @@ def _texture():
             return b"\x10\xff\xff\xff"
         return b"\x00\x00\x00\x00"
 
+    return rgba_png(64, 32, pixel)
+
+
+def rgba_png(width, height, pixel):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    raw = b"".join(b"\0" + b"".join(pixel(x, y) for x in range(64)) for y in range(32))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 64, 32, 8, 6, 0, 0, 0))
+    raw = b"".join(b"\0" + b"".join(pixel(x, y) for x in range(width)) for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
@@ -78,7 +82,7 @@ def check(path):
     print("entity client probe: poses and framebuffer verified")
 
 
-def run(candidate, output, cache, gradle, entity):
+def run(candidate, output, cache, gradle, entity, *, verify=check, prism=False):
     if not all((candidate / name).is_file() for name in ("build.gradle", "settings.gradle")) or not (
             candidate / "src").is_dir():
         raise ValueError("generated Fabric project is not ready")
@@ -108,10 +112,11 @@ def run(candidate, output, cache, gradle, entity):
                "-Porg.gradle.java.installations.auto-detect=false", "runClient"]
     env = dict(os.environ, GRADLE_USER_HOME=str(cache), ENTITY_PROBE_ASSETS=str(_ASSETS),
                ENTITY_PROBE_REPORT=str(report), ENTITY_PROBE_ID=entity)
+    env["ENTITY_PROBE_PRISM"] = "true" if prism else "false"
     _gradle(command, output / "client.log", env)
     if not report.is_file():
         raise ValueError(f"client produced no evidence; see {output / 'client.log'}")
-    check(report)
+    verify(report)
 
 
 def main():

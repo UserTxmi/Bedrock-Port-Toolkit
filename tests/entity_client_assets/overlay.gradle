@@ -22,6 +22,7 @@ gradle.rootProject { project ->
                 property 'fabric.client.gametest.testModResourcesPath', new File(assets, 'resources').absolutePath
                 property 'bedrockport.probe.entity', System.getenv('ENTITY_PROBE_ID')
                 property 'bedrockport.probe.report', System.getenv('ENTITY_PROBE_REPORT')
+                property 'bedrockport.probe.prism', System.getenv('ENTITY_PROBE_PRISM') ?: 'false'
             }
         }
     }
