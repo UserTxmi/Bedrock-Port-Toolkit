@@ -88,6 +88,16 @@ def _definition(packs, key, *, model):
 def generate(input_path, output_path, geometry_id, texture_path, clip_id=None):
     """Generate a summonable render-only entity from explicit resource-pack selections."""
     root = _output(input_path, output_path)
+    report, model, clip, texture = _visuals(
+        geometry_id, texture_path, clip_id,
+        lambda: [pack for pack in read_addon(input_path) if pack.kind == "resources"],
+    )
+    _materialize(root, _project_files(model, clip, texture, _MOD, _JAVA, entity_java.SOURCES,
+                                      "Bedrock Entity Preview"))
+    return report | {"entity_id": f"{_MOD}:preview"}
+
+
+def _visuals(geometry_id, texture_path, clip_id, resource_packs):
     if not isinstance(geometry_id, str) or not geometry_id.startswith("geometry.") or not geometry_id[9:].strip():
         raise InputError("geometry ID must be a nonempty geometry.* identifier")
     if clip_id is not None:
@@ -98,7 +108,7 @@ def generate(input_path, output_path, geometry_id, texture_path, clip_id=None):
     if (not isinstance(texture_path, str) or not safe_path(texture_path).startswith("textures/")
             or not texture_path.endswith(".png")):
         raise InputError("texture path must be an explicit resource-pack path under textures/ ending in .png")
-    packs = [pack for pack in read_addon(input_path) if pack.kind == "resources"]
+    packs = resource_packs()
     geometry_ref, model = _definition(packs, geometry_id, model=True)
     if not any(bone["cubes"] for bone in model["bones"]):
         raise InputError("selected geometry has no renderable cuboids")
@@ -124,24 +134,34 @@ def generate(input_path, output_path, geometry_id, texture_path, clip_id=None):
             if name not in depths:
                 raise InputError(f"clip {clip_id!r} targets unknown model bone {name!r}")
 
+    return ({"status": "generated", "geometry": geometry_ref, "clip": clip_ref,
+             "texture": {"pack": pack.source, "source": texture_path},
+             "client_validation": "not_run", "whole_addon": "not_converted"}, model, clip, texture)
+
+
+def _project_files(model, clip, texture, mod, package, sources, title):
     resources = f"{GENERATED}/resources"
-    assets = f"{resources}/assets/{_MOD}"
-    files = {
+    assets = f"{resources}/assets/{mod}"
+    return {
         PREVIEW_MARKER: b"Bedrock Port Toolkit entity preview\n",
         # The shared build runs server GameTests as part of `build`; this project has none.
-        "build.gradle": (_BUILD + "\ntasks.named('runGameTest') { enabled = false }\n").encode(),
+        "build.gradle": (_BUILD.replace(f"{_MOD} {{ sourceSet", f"{mod} {{ sourceSet")
+                         + "\ntasks.named('runGameTest') { enabled = false }\n").encode(),
         "settings.gradle": _SETTINGS.encode(),
         f"{resources}/fabric.mod.json": _json({
-            "schemaVersion": 1, "id": _MOD, "version": "1.0.0", "name": "Bedrock Entity Preview",
+            "schemaVersion": 1, "id": mod, "version": "1.0.0", "name": title,
             "environment": "*",
-            "entrypoints": {"main": [f"{_JAVA}.PreviewMod"], "client": [f"{_JAVA}.PreviewClient"]},
+            "entrypoints": {"main": [f"{package}.PreviewMod"], "client": [f"{package}.PreviewClient"]},
             "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1", "fabric-api": "*"},
         }),
         f"{assets}/textures/entity/preview.png": texture,
         f"{assets}/entity/preview.json": _json({"model": model, "clip": clip}),
-        **{f"{GENERATED}/java/{_JAVA.replace('.', '/')}/{name}": java.encode()
-           for name, java in entity_java.SOURCES.items()},
+        **{f"{GENERATED}/java/{package.replace('.', '/')}/{name}": java.encode()
+           for name, java in sources.items()},
     }
+
+
+def _materialize(root, files):
     # This project has separate ownership from `convert`. All names are fixed,
     # and neither an existing root nor an existing file may be adopted.
     root.mkdir(parents=True, exist_ok=False)
@@ -150,6 +170,3 @@ def generate(input_path, output_path, geometry_id, texture_path, clip_id=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as stream:
             stream.write(raw)
-    return {"status": "generated", "entity_id": f"{_MOD}:preview", "geometry": geometry_ref,
-            "clip": clip_ref, "texture": {"pack": pack.source, "source": texture_path},
-            "client_validation": "not_run", "whole_addon": "not_converted"}
