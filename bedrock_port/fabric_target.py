@@ -38,13 +38,38 @@ def _write_times(info):
     return info.st_mtime_ns, info.st_ctime_ns
 
 
-def inspect_target(root, item, package, destinations):
+# Comparison has no need to read Gradle inputs or inspect unrelated source trees.
+_COMPARE_EXCLUDED = {"build", "out", "target", "cache", "caches", "node_modules", "vendor",
+                     "private", "secret", "secrets", "credentials", "keys"}
+_COMPARE_SOURCES = {"java", "resources"}
+
+
+def _comparison_source(parts):
+    return 3 if parts[1:2] == ["generated"] else 2
+
+
+def _comparison_scope(parts):
+    if any(part.startswith(".") or part in _COMPARE_EXCLUDED for part in parts):
+        return False
+    if len(parts) == 1:
+        return parts[0] in {"src", "fabric.mod.json"}
+    source = _comparison_source(parts)
+    if source == 2 and parts[1] == "test":
+        return False
+    if len(parts) <= source:
+        return len(parts) < 3 or parts[2] == "main"
+    if parts[source] not in _COMPARE_SOURCES:
+        return False
+    return (parts[source] == "java" or len(parts) == source + 1
+            or parts[source + 1] in {"assets", "data", "fabric.mod.json"})
+
+
+def _scan_target(root, *, comparison=False):
     entries = {}
     files = {}
     roots = set()
     total = 0
     count = 0
-    parts_by_destination = [destination.split("/") for destination in destinations]
 
     def read(path, relative, info):
         nonlocal total
@@ -84,14 +109,34 @@ def inspect_target(root, item, package, destinations):
                 if directory == root and name not in (_BUILD_FILES | {"src", "gradle.properties", "fabric.mod.json"}):
                     continue
                 path = Path(child.path)
-                relative = safe_path(path.relative_to(root).as_posix())
+                relative_path = path.relative_to(root)
+                if comparison:
+                    parts = [part.casefold() for part in relative_path.parts]
+                    if not _comparison_scope(parts):
+                        continue
+                relative = safe_path(relative_path.as_posix())
                 # DirEntry.stat does not populate the link count on Windows.
                 info = path.lstat()
                 folder = stat.S_ISDIR(info.st_mode)
                 if _linked(info) or not (folder or stat.S_ISREG(info.st_mode)):
                     raise InputError(f"unsafe Fabric project path: {relative!r}")
+                if comparison and not folder and info.st_nlink != 1:
+                    raise InputError(f"unsafe Fabric project path: {relative!r}")
                 entries[relative] = folder
-                if folder:
+                if comparison:
+                    source = _comparison_source(parts)
+                    if folder and len(parts) == source + 1 and name in _COMPARE_SOURCES:
+                        roots.add(relative)
+                    if folder and ((len(parts) <= source) or name != "fabric.mod.json"):
+                        scan(path)
+                    elif not folder and (parts == ["fabric.mod.json"] or (
+                        len(parts) > source + 1 and (
+                            parts[source] == "java" and name.endswith(".java")
+                            or parts[source:] == ["resources", "fabric.mod.json"]
+                        )
+                    )):
+                        read(path, relative, info)
+                elif folder:
                     if directory == root and name != "src":
                         continue
                     if name in {"java", "resources"}:
@@ -101,6 +146,29 @@ def inspect_target(root, item, package, destinations):
                     read(path, relative, info)
 
     scan(root)
+    return entries, files, roots
+
+
+def _manifest(path, raw):
+    document = read_json(raw)
+    if not isinstance(document, dict) or not isinstance(document.get("id"), str):
+        raise InputError(f"invalid Fabric mod metadata: {path!r}")
+    return document
+
+
+def scan_comparison(host_path):
+    entries, files, roots = _scan_target(project_root(host_path), comparison=True)
+    manifests = sorted(path for path in files if path.rsplit("/", 1)[-1].casefold() == "fabric.mod.json")
+    if not manifests:
+        raise InputError("expected a Fabric project with fabric.mod.json at the root or under src")
+    for path in manifests:
+        _manifest(path, files.pop(path))
+    return entries, files, sorted(roots), manifests
+
+
+def inspect_target(root, item, package, destinations):
+    entries, files, roots = _scan_target(root)
+    parts_by_destination = [destination.split("/") for destination in destinations]
     manifests = []
     properties = {}
     literals, markers = [], []
@@ -117,9 +185,7 @@ def inspect_target(root, item, package, destinations):
         if path not in files:
             continue
         if parts[-1].casefold() == "fabric.mod.json":
-            document = read_json(files[path])
-            if not isinstance(document, dict) or not isinstance(document.get("id"), str):
-                raise InputError(f"invalid Fabric mod metadata: {path!r}")
+            document = _manifest(path, files[path])
             manifests.append({"path": path, **{key: document.get(key) for key in (
                 "id", "version", "environment", "entrypoints", "depends", "mixins")}})
         elif path == "gradle.properties":
