@@ -1,0 +1,21 @@
+{
+  "format_version": "1.21.100",
+  "minecraft:item": {
+    "description": {
+      "identifier": "callback_probe:moon_biscuit"
+    },
+    "components": {
+      "minecraft:food": {
+        "nutrition": 5,
+        "saturation_modifier": 0.4,
+        "can_always_eat": false
+      },
+      "minecraft:use_modifiers": {
+        "use_duration": 1.55,
+        "movement_modifier": 0.5
+      },
+      "minecraft:use_animation": "eat",
+      "callback_probe:after_biscuit": {}
+    }
+  }
+}

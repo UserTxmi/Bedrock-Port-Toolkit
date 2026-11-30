@@ -1,0 +1,9 @@
+{
+  "item": "callback_probe:moon_biscuit",
+  "effect": "minecraft:speed",
+  "duration": 149,
+  "amplifier": 2,
+  "particles": true,
+  "use_ticks": 31,
+  "nutrition": 5
+}
