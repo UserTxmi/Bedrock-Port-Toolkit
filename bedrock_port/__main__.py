@@ -9,6 +9,7 @@ from .generator import convert_addon
 from .inspect_summary import render_summary
 from .partial_export import CONSTRAINTS, export_structures
 from .planner import plan_addon
+from .port_cli import configure_port_commands, port_report
 from .reader import InputError
 
 
@@ -17,7 +18,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser(
         "inspect", help="inventory supported and unsupported content",
-        usage="%(prog)s [-h] [--rotation {0,90,180,270}] input [--summary]",
+        usage="%(prog)s [-h] [--rotation {0,90,180,270}] input [--summary]\n"
+              "       %(prog)s input --unified [--details] [--family FAMILY]",
     )
     inspect.add_argument("input", help="directory or ZIP-based Bedrock archive")
     inspect.add_argument("--summary", action="store_true",
@@ -34,6 +36,7 @@ def main(argv=None):
     for command in (inspect, convert, export):
         command.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), default=0,
                              help="clockwise structure rotation in degrees (default: 0)")
+    inspect.set_defaults(rotation=None)
     configure_export_commands(commands)
     native = commands.add_parser("generate-entity", help="generate an opt-in native Fabric entity preview",
                                  description="Generate a native Fabric preview for one resource-pack geometry, "
@@ -111,9 +114,21 @@ def main(argv=None):
         integration.add_argument("--component", required=True, metavar="ID", help="exact direct custom component ID")
         integration.add_argument("--source", metavar="PACK_RELATIVE_PATH:LINE",
                                  help="select the exact script and registration start line")
+    configure_port_commands(commands, inspect)
     args = parser.parse_args(argv)
+    if args.command == "inspect":
+        if args.unified and (args.summary or args.rotation is not None):
+            inspect.error("--unified cannot be used with --summary or --rotation")
+        if not args.unified and (args.details or args.family is not None):
+            inspect.error("--details and --family require --unified")
+        if args.rotation is None:
+            args.rotation = 0
     try:
-        if args.command == "analyze-scripts":
+        if args.command in ("capabilities", "plan-port", "compare-project") or (
+            args.command == "inspect" and args.unified
+        ):
+            report = port_report(args)
+        elif args.command == "analyze-scripts":
             from .script_report import inspect_script_pack
 
             report = inspect_script_pack(args.input)
