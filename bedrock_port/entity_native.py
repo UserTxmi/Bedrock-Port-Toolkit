@@ -76,9 +76,10 @@ def _definition(packs, key, *, model):
         raise InputError(f"{kind} {key!r} not found in resource packs (IDs are case-sensitive)")
     if selected is None:
         raise InputError(f"{pack.source}:{path}: legacy geometry is unsupported: {key!r}")
-    parser = geometry.parse_geometry if model else animation.parse_animations
     try:
-        result = parser(selected)[key]
+        definitions = (geometry.parse_geometry(selected) if model else
+                       animation.parse_animations(selected, allow_time_expressions=True))
+        result = definitions[key]
     except ValueError as exc:
         raise InputError(f"{pack.source}:{path}: {exc}") from exc
     return {"id": key, "pack": pack.source, "source": path}, result
