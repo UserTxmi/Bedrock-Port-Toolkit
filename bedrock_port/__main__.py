@@ -44,9 +44,42 @@ def main(argv=None):
     native.add_argument("--texture", required=True, metavar="RP_RELATIVE_PATH", help="pack-relative texture path")
     native.add_argument("--clip", metavar="ID",
                         help="optional animation clip identifier (numeric tracks or supported MoLang waves)")
+    behavior = commands.add_parser(
+        "export-behaviors", help="export independent base behavior profiles, not a Fabric project",
+        description="Export supported base physics and goal pieces to JSON, not a Fabric project. "
+                    "Scripts, groups, events, and automatic spawning are not converted. "
+                    "A fresh output directory is required; no runtime parity is implied.",
+    )
+    behavior.add_argument("input", help="directory or ZIP-based Bedrock archive with a behavior-pack manifest")
+    behavior.add_argument("output", help="new directory for standalone JSON profiles")
+    behavior.add_argument("--id", metavar="ID", help="exact custom namespace:name (default: all eligible declarations)")
+    mob = commands.add_parser(
+        "generate-mob", help="generate a native Fabric mob from a supported behavior profile",
+        description="Generate one supported native mob, not a whole-addon conversion. "
+                    "Requires an exact linked resource pack and matching client entity bindings. "
+                    "Scripts, groups, events, automatic spawning, and unsupported behavior are rejected.",
+    )
+    mob.add_argument("input", help="directory or ZIP-based Bedrock archive with linked behavior and resource packs")
+    mob.add_argument("output", help="new directory for the native Fabric project")
+    mob.add_argument("--entity", required=True, metavar="ID", help="exact custom namespace:name")
+    mob.add_argument("--geometry", required=True, metavar="ID", help="exact geometry bound by the client entity")
+    mob.add_argument("--texture", required=True, metavar="RP_RELATIVE_PATH", help="bound PNG path within the linked pack")
+    mob.add_argument("--clip", metavar="ID", help="optional supported clip bound by the client entity")
     args = parser.parse_args(argv)
     try:
-        if args.command == "generate-entity":
+        if args.command == "generate-mob":
+            from .behavior_native import generate_mob
+
+            try:
+                report = generate_mob(args.input, args.output, args.entity, args.geometry, args.texture,
+                                      clip_id=args.clip)
+            except ValueError as exc:
+                raise InputError(str(exc)) from exc
+        elif args.command == "export-behaviors":
+            from .behavior_export import export_behaviors
+
+            report = export_behaviors(args.input, args.output, args.id)
+        elif args.command == "generate-entity":
             from .entity_native import generate
 
             report = generate(args.input, args.output, args.geometry, args.texture, clip_id=args.clip)
