@@ -188,6 +188,13 @@ def _attach_feature(identifier, rule):
             f'ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("{identifier}")));')
 
 
+def block_loot_location(block_id):
+    """Return the Java loot-table ID and resource-relative path for a registered block."""
+    namespace, name = block_id.split(":", 1)
+    loot_name = f"blocks/{name}"
+    return f"{namespace}:{loot_name}", f"data/{namespace}/loot_table/{loot_name}.json"
+
+
 def _project_files(entries, registry_paths):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
     item_registrations = []
@@ -336,7 +343,8 @@ def _project_files(entries, registry_paths):
                 loot = {"type": "minecraft:block", "pools": [{"rolls": 1,
                     "entries": [{"type": "minecraft:item", "name": entry.id}],
                     "conditions": [{"condition": "minecraft:survives_explosion"}]}]}
-            resource(f"data/{namespace}/loot_table/blocks/{name}.json", loot)
+            _, path = block_loot_location(entry.id)
+            resource(path, loot)
         for locale, translation in data["names"].items():
             languages.setdefault((namespace, locale.lower()), {})[f"{kind}.{namespace}.{name}"] = translation
 

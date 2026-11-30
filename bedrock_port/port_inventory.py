@@ -6,6 +6,7 @@ from .animation import parse_animations
 from .behavior_source import plan_pack_behaviors
 from .eligibility import declarative_issues
 from .entity_export import _entries as visual_entries, _safe_id, _short
+from .generator import block_loot_location
 from .geometry import parse_geometry
 from .planner import _dependencies, _identifier, _png, _source, plan_packs
 from .port_relations import (
@@ -22,7 +23,6 @@ _FAMILIES = ("item", "block", "recipe", "loot_table", "structure", "biome", "wor
 _WORLD = {"world_feature", "feature_rule"}
 _DECLARATIVE = {"item", "block", "recipe", "structure", "biome", "worldgen"}
 _MAX_NODES = 50_000
-_EMPTY = frozenset()
 
 
 def _documents(pack):
@@ -346,7 +346,7 @@ def unified_inventory(input_path) -> dict:
             node.update(status="blocked", reason=_short("; ".join(other_issues[node["pack_uuid"]])))
 
     graph = Relations(nodes, closures)
-    loot_owners = defaultdict(set)
+    loot_outputs = defaultdict(dict)
     for pack, node, doc, entry in files:
         kind, uuid = node["kind"], pack.uuid
         if kind.startswith("recipe_"):
@@ -371,16 +371,27 @@ def unified_inventory(input_path) -> dict:
             graph.add(source_nodes[uuid, node["path"]], node, dict(kind="behavior_profile", path=node["path"]))
         if kind == "block":
             path = loot_path(obj(obj(doc.get("minecraft:block")).get("components")).get("minecraft:loot"))
-            graph.reference(node, path, ("loot_table",), "components.minecraft:loot", field="path")
             if path is not None:
-                table, _ = graph.resolve(uuid, path, ("loot_table",), "path")
-                if table is not None:
-                    loot_owners[table["key"]].add(node.get("id"))
+                table, resolution = graph.resolve(uuid, path, ("loot_table",), "path")
+                evidence = dict(kind="source_reference", path=node["path"], field="components.minecraft:loot", value=path)
+                if table is None:
+                    # Missing source input still blocks conversion of the owning block.
+                    graph.unresolved(node, path, ("loot_table",), resolution, evidence)
+                else:
+                    # The block registry identity determines the emitted table, not the source filename.
+                    graph.add(table, node, evidence)
                     if entry is not None and entry.loot_json is not None:
-                        table.update(status="partial", emission="embedded", reason="Emitted only via its owning Java block")
+                        identifier, location = block_loot_location(entry.id)
+                        loot_outputs[table["key"]][location] = (identifier, node["key"])
     for _, node, doc, _ in files:
         if node["kind"] == "loot_table":
-            loot_references(graph, node, doc, loot_owners.get(node["key"], _EMPTY))
+            loot_references(graph, node, doc)
+            if outputs := loot_outputs.get(node["key"]):
+                locations = sorted(outputs)
+                node.update(status="partial", emission="embedded", reason="Emitted only via its owning Java blocks",
+                            resource_locations=locations, resource_owners={path: outputs[path][1] for path in locations})
+                if len(locations) == 1:
+                    node["id"] = outputs[locations[0]][0]
 
     _script_info(graph, script_report["packs"], source_nodes)
     _link_patterns(graph, patterns, source_nodes)

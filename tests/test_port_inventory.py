@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -93,15 +95,72 @@ class PortInventoryTests(unittest.TestCase):
         self.assertEqual(report["metrics"]["recipe"], {"automatic": 1, "partial": 0, "manual": 0, "blocked": 0})
         edges = {(e["prerequisite"], e["dependent"], e["necessity"], e["certainty"], e["phase"])
                  for e in report["edges"] if e["evidence"]}
-        for pre, dep in ((item, recipe), (tile, recipe), (item, loot), (loot, tile), (tile, feature),
+        for pre, dep in ((item, recipe), (tile, recipe), (tile, loot), (tile, feature),
                          (texture, tile), (model, client), (texture, client), (behavior, mob),
                          (tile, structure), (feature, attach), (biome, attach)):
             self.assertIn((pre["key"], dep["key"], "required", "proven", "implementation"), edges)
+        self.assertIn((item["key"], loot["key"], "required", "proven", "validation"), edges)
         self.assertIn((clip["key"], client["key"], "optional", "proven", "implementation"), edges)
         self.assertIn((client["key"], mob["key"], "optional", "proven", "validation"), edges)
         self.assertFalse(any({other["key"], note["key"], shadow["key"]}.intersection(e[:2]) for e in edges))
         external, = [r for r in report["requirements"] if r["target"] == "minecraft:stone"]
         self.assertEqual((external["dependent"], external["resolution"]), (feature["key"], "external"))
+
+    def cli(self, *args):
+        result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", *map(str, args)],
+                                text=True, encoding="utf-8", capture_output=True, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(result.stdout, json.dumps(report, sort_keys=True, indent=2) + "\n")
+        return report
+
+    def test_cross_drops_convert_without_registry_cycle_and_compare_at_emitted_paths(self):
+        block = json.loads((self.root / "Logic/blocks/tile.json").read_text(encoding="utf-8"))
+        for name, drop in (("tile", "slate"), ("slate", "tile"), ("paver", "slate")):
+            source = "tile" if name == "paver" else name
+            body = block["minecraft:block"]
+            body["description"]["identifier"] = f"claylab:{name}"
+            body["components"]["minecraft:loot"] = f"loot_tables/authored/{source}.json"
+            self.put(f"Logic/blocks/{name}.json", block)
+            self.put(f"Logic/loot_tables/authored/{source}.json", {"pools": [{"rolls": 1, "entries": [
+                {"type": "item", "name": f"claylab:{drop}"}]}]})
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        output = self.root.parent / "fabric"
+        conversion = self.cli("convert", self.root, output)
+        self.assertEqual({r["id"] for r in conversion["emitted"] if r["type"] == "block"},
+                         {"claylab:tile", "claylab:slate", "claylab:paver"})
+        inventory = self.cli("inspect", self.root, "--unified", "--details")
+        schedule = self.cli("plan-port", self.root, "--details")
+        blocks = {name: self.node(inventory, f"blocks/{name}.json", "block")["key"]
+                  for name in ("tile", "slate", "paver")}
+        tables = {name: self.node(inventory, f"loot_tables/authored/{name}.json", "loot_table")
+                  for name in ("tile", "slate")}
+        self.assertEqual((schedule["cycles"], schedule["held"]), ({}, {}))
+        waves = {key: number for number, wave in enumerate(schedule["frontiers"]) for key in wave}
+        for source, owners, drop in (("tile", ("paver", "tile"), "slate"), ("slate", ("slate",), "tile")):
+            node = tables[source]
+            key = node["key"]
+            self.assertEqual(node.get("id"), "claylab:blocks/slate" if source == "slate" else None)
+            paths = [f"data/claylab/loot_table/blocks/{name}.json" for name in owners]
+            self.assertEqual(node["resource_locations"], paths)
+            self.assertEqual(node["resource_owners"], dict(zip(paths, (blocks[name] for name in owners))))
+            self.assertEqual({e["prerequisite"] for e in schedule["constraints"]["implementation"]
+                              if e["dependent"] == key}, {blocks[name] for name in owners})
+            drop_edge, = [e for e in schedule["constraints"]["validation"] if e["dependent"] == key]
+            self.assertEqual((drop_edge["prerequisite"], drop_edge["certainty"], drop_edge["necessity"]),
+                             (blocks[drop], "proven", "required"))
+            for name, path in zip(owners, paths):
+                self.assertLess(waves[blocks[name]], waves[key])
+                payload = json.loads((output / "src/generated/main/resources" / path).read_bytes())
+                self.assertEqual(payload["pools"][0]["entries"], [{"type": "minecraft:item", "name": f"claylab:{drop}"}])
+        compare = self.cli("compare-project", self.root, output, "--details", "--family", "loot_table")
+        observations = {r["key"]: r for r in compare["observations"]}
+        for node in tables.values():
+            row = observations[node["key"]]
+            self.assertEqual((row["status"], row["verification"]), ("present_resource", "not_run"))
+            self.assertEqual(row["evidence"], [{"kind": "resource_path", "path": "src/generated/main/resources/" + path}
+                                               for path in node["resource_locations"]])
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
 
     def test_behavior_export_still_emits_a_standalone_profile(self):
         path = "Logic/entities/mob.json"

@@ -137,16 +137,15 @@ def recipe_references(graph, node, kind, body):
                         external=bool(target and target.startswith("minecraft:")))
 
 
-def loot_references(graph, node, document, owners):
-    # Do not make a self-drop a Java registry construction cycle.
+def loot_references(graph, node, document):
+    # A drop target is looked up when validating the resource, not when constructing registrations.
     for i, pool in enumerate(arr(document.get("pools"))):
         for j, entry in enumerate(arr(obj(pool).get("entries"))):
             entry = obj(entry)
             field = f"pools[{i}].entries[{j}].name"
             if entry.get("type") == "item":
                 target = authored_id(entry.get("name"), bare=True)
-                graph.reference(node, target, ("item", "block"), field,
-                                phase="validation" if target in owners else "implementation",
+                graph.reference(node, target, ("item", "block"), field, phase="validation",
                                 external=bool(target and target.startswith("minecraft:")))
             elif entry.get("type") == "loot_table":
                 target = loot_path(entry.get("name"))
