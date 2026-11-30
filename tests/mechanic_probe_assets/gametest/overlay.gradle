@@ -1,0 +1,13 @@
+// Redirect only the throwaway project's GameTest sources, not the generated mod.
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    def overlay = new File(System.getenv('MECHANIC_PROBE_ASSETS'))
+    project.sourceSets.gametest.java.setSrcDirs([new File(overlay, 'java')])
+    project.sourceSets.gametest.resources.setSrcDirs([new File(overlay, 'resources')])
+    project.loom.runs.named('gameTest') {
+        vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+        systemProperties.put('fabric-api.gametest.filter', 'bedrock_port_gametest:*')
+        systemProperties.put('fabric-api.gametest.report-file', new File(overlay.parentFile, 'results.xml').absolutePath)
+    }
+    project.tasks.named('runGameTest') { enabled = true }
+}
