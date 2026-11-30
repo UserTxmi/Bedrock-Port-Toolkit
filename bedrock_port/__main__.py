@@ -94,6 +94,23 @@ def main(argv=None):
     callback.add_argument("--component", required=True, metavar="ID", help="exact direct custom component identifier")
     callback.add_argument("--source", metavar="PACK_RELATIVE_PATH:LINE",
                           help="exact pack-relative script path and registration start line when local uniqueness is unproved")
+    for name, help_text in (
+        ("plan-integration", "inspect an existing Fabric project and report a source-only integration plan"),
+        ("stage-integration", "stage Java integration sources in a fresh directory outside the Fabric project"),
+    ):
+        integration = commands.add_parser(
+            name, help=help_text, allow_abbrev=False,
+            description=f"{help_text.capitalize()}. Does not modify the Fabric project, run Gradle, "
+                        "execute scripts, or register items or events.",
+        )
+        integration.add_argument("input", help="original Bedrock directory or ZIP-based archive, not a Java export")
+        integration.add_argument("fabric_project", help="existing Fabric project root")
+        if name == "stage-integration":
+            integration.add_argument("output", help="new staging directory disjoint from both inputs")
+        integration.add_argument("--item", required=True, metavar="ID", help="exact item ID in the original pack")
+        integration.add_argument("--component", required=True, metavar="ID", help="exact direct custom component ID")
+        integration.add_argument("--source", metavar="PACK_RELATIVE_PATH:LINE",
+                                 help="select the exact script and registration start line")
     args = parser.parse_args(argv)
     try:
         if args.command == "analyze-scripts":
@@ -104,6 +121,11 @@ def main(argv=None):
             from .script_callback import export_callback
 
             report = export_callback(args.input, args.output, args.item, args.component, args.source)
+        elif args.command in ("plan-integration", "stage-integration"):
+            from .fabric_integration import integrate_callback
+
+            report = integrate_callback(args.input, args.fabric_project, args.item, args.component,
+                                        args.source, output=getattr(args, "output", None))
         elif args.command == "generate-mechanic":
             from .script_native import generate_mechanic
 
