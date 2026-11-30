@@ -72,12 +72,105 @@ class BehaviorExportTests(unittest.TestCase):
         self.entity["minecraft:entity"]["components"]["minecraft:collision_box"] = {"width": 0.8, "height": 1.2}
         self.write("bp/" + MEMBER, self.entity)
 
+    def snapshot(self):
+        return {path.relative_to(self.source): path.read_bytes() if path.is_file() else None
+                for path in self.source.rglob("*")}
+
     def reject(self, run, message):
-        before = {path: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}
+        before = self.snapshot()
         result = run()
         self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", f"error: {message}\n"))
         self.assertFalse(self.output.exists())
-        self.assertEqual({path: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}, before)
+        self.assertEqual(self.snapshot(), before)
+
+    def assert_exported_with_blockers(self, *blockers):
+        before = self.snapshot()
+        result = self.export("--id", ENTITY)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["status"], report["runtime"], report["rejected"], report["unmatched"]),
+                         ("partial", "not_generated", [], []))
+        row, = report["selected"]
+        self.assertEqual((row["id"], row["blockers"]), (ENTITY, list(blockers)))
+        self.assertEqual(set(row["outputs"]), {"physics", "goals"})
+        self.assertEqual({p.relative_to(self.output).as_posix() for p in self.output.rglob("*") if p.is_file()},
+                         set(row["outputs"].values()))
+        for profile in row["outputs"].values():
+            self.assertEqual(json.loads((self.output / profile).read_bytes())["blockers"], list(blockers))
+        self.assertEqual(self.snapshot(), before)
+
+    def add_other_bp(self):
+        manifest = self.manifest | {"header": self.manifest["header"] | {"uuid": "1929c4bd-4ba2-4527-a279-7edf241af213"}}
+        manifest.pop("dependencies", None)
+        self.write("other/manifest.json", manifest)
+
+    def test_linked_rp_default_render_controller_override_blocks_native_only(self):
+        self.link()
+        path = "rp/render_controllers/override.json"
+        self.write(path, {"format_version": "1.8.0", "render_controllers": {
+            "controller.render.default": {"geometry": "Geometry.default", "part_visibility": [{"*": False}]},
+        }})
+        reason = f"linked resource pack redeclares controller.render.default: {path}"
+        self.reject(self.generate, f"{ENTITY}: {reason}")
+        self.assert_exported_with_blockers(reason)
+
+    def test_malformed_controller_cannot_prove_default_binding_is_unmodified(self):
+        self.link()
+        path = "rp/render_controllers/ambiguous.json"
+        self.write(path, {"format_version": "1.8.0", "render_controllers": ["controller.render.default"]})
+        reason = f"cannot validate render controllers: {path}"
+        self.reject(self.generate, f"{ENTITY}: {reason}")
+        self.assert_exported_with_blockers(reason)
+
+    def test_other_custom_entities_can_expand_target_family_in_base_or_groups(self):
+        self.link()
+        self.add_other_bp()
+        path = "other/entities/candidate.json"
+        components = self.entity["minecraft:entity"]["components"]
+        for family, grouped in (("cow", False), ("player", True)):
+            with self.subTest(family=family, grouped=grouped):
+                self.output = self.root / family
+                components["minecraft:behavior.nearest_attackable_target"] = {
+                    "priority": 1, "must_see": True, "within_radius": 8,
+                    "entity_types": [{"filters": {"test": "is_family", "subject": "other", "value": family}, "max_dist": 6}],
+                }
+                self.write("bp/" + MEMBER, self.entity)
+                member = {"minecraft:type_family": {"family": [family]}}
+                self.write(path, {"format_version": "1.21.0", "minecraft:entity": {
+                    "description": {"identifier": "fixture:other"},
+                    **({"component_groups": {"dynamic": member}, "events": {"fixture:join": {
+                        "add": {"component_groups": ["dynamic"]}}}} if grouped else {"components": member}),
+                }})
+                reason = f"exact minecraft:{family} target would narrow family {family!r}: fixture:other in {path}"
+                self.reject(self.generate, f"{ENTITY}: {reason}")
+                self.assert_exported_with_blockers(reason)
+
+    def test_spawn_rule_from_another_behavior_pack_blocks_native_only(self):
+        self.link()
+        self.add_other_bp()
+        path = "other/spawn_rules/goat.json"
+        self.write(path, {"format_version": "1.8.0", "minecraft:spawn_rules": {
+            "description": {"identifier": ENTITY, "population_control": "animal"}, "conditions": [],
+        }})
+        reason = f"spawn rules are not converted: {path}"
+        self.reject(self.generate, f"{ENTITY}: {reason}")
+        self.assert_exported_with_blockers(reason)
+
+    def test_hinge_with_vanilla_default_controller_still_generates(self):
+        result = subprocess.run([sys.executable, "-B", "-m", "tests.behavior_probe", "build", str(self.source.with_name("hinge"))],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), result.stderr)
+        self.source = self.source.with_name("hinge")
+        before = self.snapshot()
+        result = self.run_cli("generate-mob", str(self.source), str(self.output), "--entity", "behavior_probe:hinge",
+                              "--geometry", "geometry.hinge_probe", "--texture", "textures/entity/hinge.png",
+                              "--clip", "animation.hinge_probe.slide")
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["status"], report["entity_id"], report["animation_policy"], report["client_validation"]),
+                         ("generated", "behavior_probe:hinge", "locomotion_loop", "not_run"))
+        self.assertTrue((self.output / "build.gradle").is_file())
+        self.assertEqual(self.snapshot(), before)
 
     def test_blocked_pack_exports_only_base_profiles_with_provenance(self):
         self.manifest["modules"].append({"type": "script", "entry": "scripts/main.js"})

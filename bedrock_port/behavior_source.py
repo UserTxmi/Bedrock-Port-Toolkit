@@ -11,6 +11,7 @@ from .reader import InputError, read_addon, read_definition_json, safe_path
 
 _ENTITY = "minecraft:entity"
 _CLIENT = "minecraft:client_entity"
+_DEFAULT_RENDER_CONTROLLER = "controller.render.default"
 _ENTITY_FORMATS = {"1.8.0", "1.10.0", "1.12.0", "1.16.0", "1.20.0", "1.21.0", "1.21.110", "1.26.0"}
 _CLIENT_FORMATS = {"1.8.0", "1.10.0"}
 _DESCRIPTION_FLAGS = {"is_spawnable", "is_summonable", "is_experimental"}
@@ -48,21 +49,41 @@ def _provenance(pack, path):
             "source_sha256": sha256(pack.files[path]).hexdigest()}
 
 
+def _render_controller_blocker(pack):
+    for path, document, error in _documents(pack, "render_controllers"):
+        source = _source(pack, path)
+        controllers = document.get("render_controllers") if isinstance(document, dict) else None
+        if isinstance(controllers, dict) and any(name.casefold() == _DEFAULT_RENDER_CONTROLLER for name in controllers):
+            return f"linked resource pack redeclares {_DEFAULT_RENDER_CONTROLLER}: {source}"
+        if (error or not isinstance(controllers, dict) or document.keys() != {"format_version", "render_controllers"}
+                or not isinstance(document["format_version"], str)
+                or any(not name.startswith("controller.render.") or not isinstance(value, dict)
+                       for name, value in controllers.items())):
+            return f"cannot validate render controllers: {source}"
+    return None
+
+
 def _manifest_context(packs):
     closures, issues = _dependencies(packs)
     by_id = {pack.uuid: pack for pack in packs}
     scripts = {pack.uuid for pack in packs if any(path.lower().startswith("scripts/") for path in pack.files)}
-    return by_id, closures, issues, scripts
+    linked = {uuid for pack in packs if pack.kind == "data" for uuid, version in pack.dependencies
+              if uuid in by_id and by_id[uuid].kind == "resources" and by_id[uuid].version == version}
+    render_blockers = {uuid: _render_controller_blocker(by_id[uuid]) for uuid in sorted(linked)}
+    return by_id, closures, issues, scripts, render_blockers
 
 
 def _manifest_blockers(pack, context):
-    by_id, closures, issues, scripts = context
+    by_id, closures, issues, scripts, render_blockers = context
     blockers = list(issues[pack.uuid])
     if scripts & closures[pack.uuid]:
         blockers.append("script files are not converted")
     if not issues[pack.uuid]:
         _, reason = _companion_edges(pack, by_id)
         if reason:
+            blockers.append(reason)
+    for uuid, _ in pack.dependencies:
+        if reason := render_blockers.get(uuid):
             blockers.append(reason)
     return blockers
 
@@ -108,16 +129,19 @@ def _static_profiles(document, entity):
     return {"physics": physics, "goals": goals}, blockers
 
 
-def _spawn_blockers(pack):
+def _spawn_blockers(packs):
     blockers, uncertainty = {}, None
-    for path, document, error in _documents(pack, "spawn_rules"):
-        entity = document.get("minecraft:spawn_rules") if isinstance(document, dict) else None
-        name = _identifier_in(entity)
-        source = _source(pack, path)
-        if error or name is None:
-            uncertainty = uncertainty or f"cannot validate spawn rule {source}"
-        else:
-            blockers.setdefault(name.casefold(), f"spawn rules are not converted: {source}")
+    for pack in packs:
+        if pack.kind != "data":
+            continue
+        for path, document, error in _documents(pack, "spawn_rules"):
+            entity = document.get("minecraft:spawn_rules") if isinstance(document, dict) else None
+            name = _identifier_in(entity)
+            source = _source(pack, path)
+            if error or name is None:
+                uncertainty = uncertainty or f"cannot validate spawn rule {source}"
+            else:
+                blockers.setdefault(name.casefold(), []).append(f"spawn rules are not converted: {source}")
     return blockers, uncertainty
 
 
@@ -131,11 +155,40 @@ def _candidates(packs):
             yield pack, row, doc, entity, error
 
 
-def _profiles(row, doc, entity, pack_blockers, spawn):
+def _custom_family_members(records):
+    # Two distinct witnesses suffice: one may be the selected entity itself.
+    members = {"cow": {}, "player": {}}
+    for _, row, _, entity, _ in records:
+        name = row["id"]
+        if not _identifier(name) or name.startswith("minecraft:"):
+            continue
+        groups = entity.get("component_groups")
+        base = entity.get("components")
+        for components in (base, *(groups.values() if isinstance(groups, dict) else ())):
+            family = components.get("minecraft:type_family") if isinstance(components, dict) else None
+            values = family.get("family") if isinstance(family, dict) else None
+            if isinstance(values, list):
+                for kind, witnesses in members.items():
+                    if len(witnesses) < 2 and kind in values:
+                        witnesses.setdefault(name, row["source"])
+    return members
+
+
+def _profiles(row, doc, entity, pack_blockers, spawn, members):
     profiles, blockers = _static_profiles(doc, entity)
     by_entity, uncertainty = spawn
-    return profiles, pack_blockers + blockers + [reason for reason in (by_entity.get(row["id"].casefold()), uncertainty)
-                                                if reason is not None]
+    name = row["id"]
+    blockers.extend(by_entity.get(name.casefold(), ()))
+    if uncertainty:
+        blockers.append(uncertainty)
+    for goal in profiles["goals"]["values"]["goals"]:
+        if goal["selector"] == "target":
+            family = goal["family"]
+            for member, source in members.get(family, {}).items():
+                if member != name:
+                    blockers.append(f"exact {goal['entity_type']} target would narrow family {family!r}: {member} in {source}")
+                    break
+    return profiles, pack_blockers + blockers
 
 
 def plan_behavior_exports(input_path, identifier):
@@ -143,6 +196,7 @@ def plan_behavior_exports(input_path, identifier):
     packs = read_addon(input_path)
     context = _manifest_context(packs)
     records = list(_candidates(packs))
+    spawn, members = _spawn_blockers(packs), _custom_family_members(records)
     counts = Counter(row["id"].casefold() for _, row, _, _, _ in records if row["id"] is not None)
     selected, rejected, matched = [], [], False
     pack_profiles = {}
@@ -158,8 +212,8 @@ def plan_behavior_exports(input_path, identifier):
             if counts[name.casefold()] != 1:
                 raise InputError("conflicting behavior entity identifier")
             if pack.uuid not in pack_profiles:
-                pack_profiles[pack.uuid] = _manifest_blockers(pack, context), _spawn_blockers(pack)
-            profiles, blockers = _profiles(row, doc, entity, *pack_profiles[pack.uuid])
+                pack_profiles[pack.uuid] = _manifest_blockers(pack, context)
+            profiles, blockers = _profiles(row, doc, entity, pack_profiles[pack.uuid], spawn, members)
             if not any(profile["accepted"] for profile in profiles.values()):
                 raise InputError("no supported base behavior pieces" + (": " + "; ".join(blockers) if blockers else ""))
         except InputError as exc:
@@ -188,7 +242,7 @@ def _resolve_binding(resource_pack, identifier):
     description = client["description"]
     if (description.keys() - {"identifier", "geometry", "textures", "materials", "render_controllers", "animations", "scripts"}
             or description.get("materials", {"default": "entity"}) not in ({"default": "entity"}, {"default": "entity_alphatest"})
-            or description.get("render_controllers", ["controller.render.default"]) != ["controller.render.default"]):
+            or description.get("render_controllers", [_DEFAULT_RENDER_CONTROLLER]) != [_DEFAULT_RENDER_CONTROLLER]):
         raise InputError(f"{identifier}: unsupported client entity description")
     bindings = {}
     for field, prefix in (("geometry", "geometry."), ("textures", "textures/")):
@@ -219,8 +273,9 @@ def resolve_mob(input_path, entity_id):
     """Resolve one runnable candidate and the linked pack; raise InputError on uncertainty."""
     validate_entity_id(entity_id, "--entity")
     packs = read_addon(input_path)
+    records = list(_candidates(packs))
     matches = []
-    for pack, row, doc, entity, error in _candidates(packs):
+    for pack, row, doc, entity, error in records:
         name = row["id"]
         if error or name is None:
             raise InputError(f"cannot validate behavior entity {row['source']}")
@@ -230,7 +285,8 @@ def resolve_mob(input_path, entity_id):
         raise InputError(f"{entity_id}: expected one exact behavior entity in the input")
     pack, row, doc, entity = matches[0]
     context = _manifest_context(packs)
-    profiles, blockers = _profiles(row, doc, entity, _manifest_blockers(pack, context), _spawn_blockers(pack))
+    profiles, blockers = _profiles(row, doc, entity, _manifest_blockers(pack, context),
+                                  _spawn_blockers(packs), _custom_family_members(records))
     if blockers:
         raise InputError(f"{entity_id}: {'; '.join(blockers)}")
     if not pack.dependencies:
