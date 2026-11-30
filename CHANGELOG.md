@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.2
+
+- Extend startup registration analysis to a bounded chain of unconditional,
+  once-called same-module helpers. Report helper call and definition spans
+  and leave unsupported registration paths unresolved. Add a static state
+  inventory for tracing candidate reads, writes, removals, and derivations;
+  it does not prove execution or port state behavior.
+- Add `plan-integration` and `stage-integration` for existing Fabric projects.
+  Review collision and wiring leads, stage only owned Java into a fresh
+  directory outside the host and add the server completion hook by hand.
+  These commands do not change the host or unlock items or entities.
+- Add offline Minecraft Java 26.3 GameTest replay for the independently
+  authored [Fabric host and helper fixture](tests/integration_probe_assets/README.md).
+  Both lanes exercise the existing consumption-effect subset, not a new
+  native API equivalence, a complete original mechanic, or evidence of
+  private same-input coverage gains.
+
 ## 0.7.1
 
 - Extend the static scanner to inspect nested template expressions and report

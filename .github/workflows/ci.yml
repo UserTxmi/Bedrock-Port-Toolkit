@@ -263,3 +263,32 @@ jobs:
             -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
             -Porg.gradle.java.installations.auto-detect=false build runGameTest
           python -B -m tests.mechanic_probe check "$scratch/server/results.xml"
+      - name: Verify callback integration in an existing Fabric host and strict helper generation
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -eu
+          python -B -m unittest tests.test_integration_probe
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          assets="$PWD/tests/integration_probe_assets"
+          python -B -m tests.callback_probe build "$scratch/input"
+          python -B -m tests.integration_probe prepare "$scratch/input" "$assets/host" "$scratch/host-run" \
+            --item callback_probe:moon_biscuit --component callback_probe:after_biscuit
+
+          # Exercise strict generation separately using the public helper registration.
+          cp -R "$scratch/input" "$scratch/helper"
+          cp "$assets/helper-consumption.js" "$scratch/helper/scripts/consumption.js"
+          python -B -m bedrock_port generate-mechanic "$scratch/helper" "$scratch/helper-generated" \
+            --item callback_probe:moon_biscuit --component callback_probe:after_biscuit
+          python -B -m tests.mechanic_probe prepare "$scratch/helper-generated" "$scratch/helper-run" \
+            --expectations "$assets/expectations.json"
+
+          for run in host-run helper-run; do
+            export MECHANIC_PROBE_ASSETS="$scratch/$run/overlay"
+            gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/$run/project" \
+              -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+              -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+              -Porg.gradle.java.installations.auto-detect=false build runGameTest
+            python -B -m tests.mechanic_probe check "$scratch/$run/results.xml"
+          done

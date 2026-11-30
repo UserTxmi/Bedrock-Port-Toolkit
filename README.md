@@ -102,6 +102,24 @@ content independence. A closed graph covering all affecting packs may prove
 standalone geometry bytes independent, not rendering or gameplay. Existing
 conversion gates are unchanged.
 
+In v0.7.2, `packs[].registrations[].provenance.helpers` lists the call chain
+from startup to registration with each helper’s `name`, `definition_span`,
+and `call_span`. Only proven unconditional, once-called, same-module helpers
+can extend the startup proof; a declaration alone is not execution. Check
+helper diagnostics for rejected calls. `resolved` means unique within the
+verified registration scope, not proof of item binding or mechanic parity.
+
+`packs[].state_flow.sites` lists source-located candidate calls for tags,
+dynamic properties, block states, entity events, and commands. Use the
+receiver and context as tracing leads, `key_span` for the argument, and
+`key_origin` for its literal or supported `const` declaration when known.
+`keys` groups exact keys by kind and operation; `wrapper_keys` groups candidate
+wrapper calls by script, receiver spelling, and key. Their indices refer to
+`sites` in scan order, not execution order. Matching keys do not establish
+receiver identity, producer-to-reader flow, or persistence. Check
+`diagnostics` for coverage gaps; `execution_proven` is false. The top-level
+`state_flow_metrics` counts sites and groups, not proven behavior.
+
 ### Generate a native mechanic
 
 The Minecraft Java 26.3 Fabric subset is a direct custom component on plain
@@ -142,19 +160,58 @@ a Fabric project and does not show that the original callback ever runs. It
 reports `status: artifact-only`, `native_eligible: false`, and
 `runtime_validation: not_run`.
 
+### Stage Java for an existing Fabric project
+
+Use the original add-on, not an exported Java directory. Use the same selection
+for both commands; add `--source PACK_RELATIVE_PATH:LINE` to both when needed
+to select a locally proven registration, as with `export-callback`.
+
+```sh
+python -B -m bedrock_port plan-integration INPUT HOST --item namespace:item --component namespace:component
+python -B -m bedrock_port stage-integration INPUT HOST NEW_OUTPUT --item namespace:item --component namespace:component
+```
+
+`HOST` is the existing Fabric project root. `NEW_OUTPUT` must not exist and
+must be separate from both the host and the add-on. Plan prints JSON; stage
+refuses reported conflicts and writes two packaged Java classes and
+`integration-plan.json`. Neither command builds or changes the host.
+
+- Review `target`, `conflicts`, and `requirements` before copying. The scan
+  checks conventional paths for collisions; `target.wiring` lists textual
+  leads, not proof that a registration or hook exists or is absent. Confirm
+  the host’s Java 25 / Minecraft 26.3 compile setup and source set.
+- Recheck the host and copy only the Java files listed by path and SHA-256 in
+  `owned_files`, without overwriting; do not copy the manifest. Keep the
+  host’s item registration and manually wire the reviewed `hook` to call the
+  adapter exactly once on the server after the selected item’s completed use,
+  with the consuming player. Do not call it on start, cancellation, or for
+  other items. Check for duplicate dispatch and test in the host.
+
+`ready-for-manual-review` and `runtime_validation: not_run` describe a source
+artifact, not an applied integration, an item/entity unlock, or a complete
+port. Original registration, item data, tag production, and other behavior
+not implemented by the exported branch still need review.
+
 ### Validate and compare results
 
-When comparing v0.7.1 with v0.7.0 on the same inputs, count complete and
-incomplete scans, proven imports and registrations, and blockers by category
-separately from artifact-only exports, full and partial native emissions,
-unlocked elements, functional entities, and in-game observations. Generation
-starts with `runtime_validation: not_run`; a build alone does not change that.
+To compare v0.7.2 with v0.7.1, use the same unchanged original inputs. Count
+resolved registrations, dependencies, state candidates, and blockers
+separately from native equivalences, exported functions and callbacks,
+partial and complete mechanics, unlocked content, functional entities, host
+integration, and in-game observations. A build alone does not establish
+runtime behavior.
 
 CI requires native server GameTests on original public fixtures:
 [Star Cracker](tests/mechanic_probe_assets/README.md) covers inline registration;
 [Moon Biscuit](tests/callback_probe_assets/README.md) covers named startup and
 transitive side-effect imports. The Moon Biscuit gate checks the generated
 original-ID item on completion, early release, and an ordinary-food control.
+The [v0.7.2 integration probe](tests/integration_probe_assets/README.md) runs
+three native GameTests each in a clone of a hand-maintained Fabric host with
+a reviewed hook and in a strict native build of a separate helper-registration
+fixture. It checks the consumption effect, cancellation, and controls; these
+are two ways of exercising the same supported effect branch.
+
 The optional export probe uses a test adapter and synthetic carrier (and may
 seed a required tag). It tests the exported branch, not original dispatch,
 item behavior, or tag production. Do not count it as a native emission,
