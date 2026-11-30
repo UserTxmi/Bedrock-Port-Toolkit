@@ -191,8 +191,8 @@ class BehaviorExportTests(unittest.TestCase):
         provenance = {"id": ENTITY, "source": "bp/" + MEMBER, "pack_uuid": BP,
                       "source_sha256": sha256((self.source / "bp" / MEMBER).read_bytes()).hexdigest()}
         blockers = ["unsupported manifest module: script", "script files are not converted",
-                    "nonempty component_groups are not converted", "nonempty events are not converted",
-                    "unsupported component: fixture:unknown"]
+                    "unsupported component: fixture:unknown", "unsupported entity event: fixture:change",
+                    "component groups require minecraft:entity_spawned"]
         names = {"physics": "fixture/hill_goat.physics.json", "goals": "fixture/hill_goat.goals.json"}
         self.assertEqual(json.loads(result.stdout), {"mode": "behaviors_only", "status": "partial",
                          "whole_addon": "not_converted", "runtime": "not_generated", "parity": "not_verified",
@@ -223,7 +223,7 @@ class BehaviorExportTests(unittest.TestCase):
         entity = self.entity["minecraft:entity"]
         entity["events"] = {"fixture:start": {}}
         self.write("bp/" + MEMBER, self.entity)
-        self.reject(self.generate, f"{ENTITY}: nonempty events are not converted")
+        self.reject(self.generate, f"{ENTITY}: unsupported entity event: fixture:start")
         entity.pop("events")
         entity["components"]["minecraft:breathable"] = {}
         self.write("bp/" + MEMBER, self.entity)
@@ -329,7 +329,8 @@ class BehaviorExportTests(unittest.TestCase):
         for name in ("export-behaviors", "generate-mob", "generate-entity"):
             self.assertIn(name, top.stdout)
         self.assertIn("--id ID", standalone.stdout)
-        self.assertIn("not a Fabric project", standalone.stdout)
+        self.assertRegex(standalone.stdout, r"not a Fabric\s+project")
+        self.assertIn("conditional postspawn", standalone.stdout)
         self.assertIn("--entity ID", native.stdout)
         self.assertIn("--geometry ID", native.stdout)
         self.assertIn("--texture RP_RELATIVE_PATH", native.stdout)

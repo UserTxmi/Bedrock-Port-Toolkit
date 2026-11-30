@@ -45,9 +45,9 @@ def main(argv=None):
     native.add_argument("--clip", metavar="ID",
                         help="optional animation clip identifier (numeric tracks or supported MoLang waves)")
     behavior = commands.add_parser(
-        "export-behaviors", help="export independent base behavior profiles, not a Fabric project",
-        description="Export supported base physics and goal pieces to JSON, not a Fabric project. "
-                    "Scripts, groups, events, and automatic spawning are not converted. "
+        "export-behaviors", help="export base and conditional postspawn behavior profiles, not a Fabric project",
+        description="Export supported base and conditional postspawn profiles to JSON, not a Fabric project. "
+                    "No runtime events, scripts, or automatic spawning are translated. "
                     "A fresh output directory is required; no runtime parity is implied.",
     )
     behavior.add_argument("input", help="directory or ZIP-based Bedrock archive with a behavior-pack manifest")
@@ -56,15 +56,17 @@ def main(argv=None):
     mob = commands.add_parser(
         "generate-mob", help="generate a native Fabric mob from a supported behavior profile",
         description="Generate one supported native mob, not a whole-addon conversion. "
-                    "Requires an exact linked resource pack and matching client entity bindings. "
-                    "Scripts, groups, events, automatic spawning, and unsupported behavior are rejected.",
+                    "Resolves default geometry, texture, and one supported unconditional animation trigger from "
+                    "the linked resource pack; without an animation trigger or --clip the model is static. "
+                    "Conditional animation, controllers, nonempty groups and events, automatic spawning, "
+                    "and unsupported behavior are rejected.",
     )
     mob.add_argument("input", help="directory or ZIP-based Bedrock archive with linked behavior and resource packs")
     mob.add_argument("output", help="new directory for the native Fabric project")
     mob.add_argument("--entity", required=True, metavar="ID", help="exact custom namespace:name")
-    mob.add_argument("--geometry", required=True, metavar="ID", help="exact geometry bound by the client entity")
-    mob.add_argument("--texture", required=True, metavar="RP_RELATIVE_PATH", help="bound PNG path within the linked pack")
-    mob.add_argument("--clip", metavar="ID", help="optional supported clip bound by the client entity")
+    mob.add_argument("--geometry", metavar="ID", help="optional exact match to the client default geometry")
+    mob.add_argument("--texture", metavar="RP_RELATIVE_PATH", help="optional exact match to the bound PNG path")
+    mob.add_argument("--clip", metavar="ID", help="play a bound looping clip using native walk progress instead of source timing")
     args = parser.parse_args(argv)
     try:
         if args.command == "generate-mob":

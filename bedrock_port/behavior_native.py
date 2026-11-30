@@ -2,7 +2,7 @@
 from hashlib import sha256
 import struct
 
-from . import behavior_java, behavior_source, entity_native
+from . import behavior_dependencies, behavior_java, behavior_source, entity_native
 from .reader import InputError
 
 
@@ -52,25 +52,20 @@ def _validate_native(profile):
                 reject("native melee_attack requires track_target: true for pursuit and aim")
 
 
-def generate_mob(input_path, output_path, entity_id, geometry_id, texture_path, clip_id=None):
+def generate_mob(input_path, output_path, entity_id, geometry_id=None, texture_path=None, clip_id=None):
     """Generate one functional, summonable native mob, or reject without writing output."""
     root = entity_native._output(input_path, output_path)
     profile = behavior_source.resolve_mob(input_path, entity_id)
-    behavior_source.validate_visual_selection(profile, geometry_id, texture_path, clip_id)
     _validate_native(profile)
-    report, model, clip, texture = entity_native._visuals(
-        geometry_id, texture_path, clip_id, lambda: (profile["resource_pack"],),
-    )
-    if clip is not None and (clip["loop"] is not True or clip["duration_seconds"] <= 0):
-        raise InputError("native locomotion requires a positive-duration looping clip")
+    report, model, clip, texture = behavior_dependencies.resolve_visuals(profile, geometry_id, texture_path, clip_id)
 
     # Snapshot complete validated artifacts in memory, before creating the protected root.
     mod = "bpt_" + sha256(entity_id.encode()).hexdigest()[:48]
     package = f"bedrockport.{mod}"
-    sources = behavior_java.sources(profile, mod, package, locomotion=clip is not None)
+    sources = behavior_java.sources(profile, mod, package, locomotion=report["animation_policy"] == "locomotion_loop")
     files = entity_native._project_files(model, clip, texture, mod, package, sources, "Bedrock Native Mob")
     entity_native._output(input_path, root)
     entity_native._materialize(root, files)
     return report | {"entity_id": entity_id, "mod_id": mod, "source": profile["source"],
-                     "physics": profile["physics"], "goals": profile["goals"],
-                     "animation_policy": "static" if clip is None else "locomotion_loop"}
+                     "pack_uuid": profile["pack_uuid"], "source_sha256": profile["source_sha256"],
+                     "physics": profile["physics"], "goals": profile["goals"]}

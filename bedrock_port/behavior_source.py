@@ -1,9 +1,8 @@
-"""Plan static Bedrock behavior profiles without applying events or running scripts."""
+"""Plan Bedrock behavior profiles without running events or scripts."""
 from collections import Counter
 from hashlib import sha256
 
-from .entity_goals import analyze_goals
-from .entity_physics import analyze_physics
+from .entity_events import analyze_events
 from .partial_export import _companion_edges
 from .planner import _dependencies, _identifier, _source
 from .reader import InputError, read_addon, read_definition_json, safe_path
@@ -88,9 +87,8 @@ def _manifest_blockers(pack, context):
     return blockers
 
 
-def _static_profiles(document, entity):
-    components = entity.get("components", {})
-    if not isinstance(components, dict):
+def _document_blockers(document, entity):
+    if not isinstance(entity.get("components", {}), dict):
         raise InputError("components must be an object")
     blockers = []
     if unknown := sorted(document.keys() - {"format_version", _ENTITY}):
@@ -109,24 +107,7 @@ def _static_profiles(document, entity):
             blockers.append(f"description.{field} must be a boolean")
         elif value != (field != "is_experimental"):
             blockers.append(f"description.{field} is unsupported at this value")
-    for field in ("component_groups", "events"):
-        value = entity.get(field, {})
-        if not isinstance(value, dict):
-            blockers.append(f"{field} must be an object")
-        elif value:
-            blockers.append(f"nonempty {field} are not converted")
-
-    physics, goals = analyze_physics(components), analyze_goals(components)
-    rejected = physics["rejected"] | goals["rejected"]
-    owned = set(physics["accepted"]) | set(goals["accepted"]) | rejected.keys()
-    for key in sorted(components):
-        if key in rejected:
-            blockers.append(f"{key}: {rejected[key]}")
-        elif key not in owned:
-            blockers.append(f"unsupported component: {key}")
-    for key, missing in goals["values"]["missing_dependencies"].items():
-        blockers.append(f"{key}: missing dependencies: {', '.join(missing)}")
-    return {"physics": physics, "goals": goals}, blockers
+    return blockers
 
 
 def _spawn_blockers(packs):
@@ -174,13 +155,8 @@ def _custom_family_members(records):
     return members
 
 
-def _profiles(row, doc, entity, pack_blockers, spawn, members):
-    profiles, blockers = _static_profiles(doc, entity)
-    by_entity, uncertainty = spawn
-    name = row["id"]
-    blockers.extend(by_entity.get(name.casefold(), ()))
-    if uncertainty:
-        blockers.append(uncertainty)
+def _family_blockers(profiles, name, members):
+    blockers = []
     for goal in profiles["goals"]["values"]["goals"]:
         if goal["selector"] == "target":
             family = goal["family"]
@@ -188,11 +164,40 @@ def _profiles(row, doc, entity, pack_blockers, spawn, members):
                 if member != name:
                     blockers.append(f"exact {goal['entity_type']} target would narrow family {family!r}: {member} in {source}")
                     break
-    return profiles, pack_blockers + blockers
+    return blockers
+
+
+def _profiles(row, doc, entity, pack_blockers, spawn, members):
+    name = row["id"]
+    by_entity, uncertainty = spawn
+    common = pack_blockers + _document_blockers(doc, entity)
+    event = analyze_events(entity)
+    base = event
+    if event["initial_state"] is None or event["spawn_event"]:
+        base = analyze_events({"components": entity.get("components", {})})
+    profiles = {kind: base["initial_state"][kind] for kind in ("physics", "goals")}
+    event_blockers = []
+    if event["spawn_event"]:
+        event_blockers.append(f"{event['spawn_event']}: native spawn initialization, external dispatch, "
+                              "and reload equivalence are not proven")
+    external = list(by_entity.get(name.casefold(), ()))
+    if uncertainty:
+        external.append(uncertainty)
+    blockers = list(dict.fromkeys(common + event_blockers + base["blockers"] + event["blockers"]
+                                  + external + _family_blockers(profiles, name, members)))
+    postspawn = None
+    if event["spawn_event"] and not event["blockers"]:
+        state = event["initial_state"]
+        effective = {kind: state[kind] for kind in profiles}
+        lifecycle = {"spawn_event": event["spawn_event"], "active_groups": state["active_groups"],
+                     "transitions": event["transitions"],
+                     "blockers": common + event_blockers + external + _family_blockers(effective, name, members)}
+        postspawn = lifecycle, effective
+    return profiles, blockers, postspawn
 
 
 def plan_behavior_exports(input_path, identifier):
-    """Return selected static profiles, rejections, and whether the requested ID exists."""
+    """Return selected base/conditional profiles, rejections, and whether the requested ID exists."""
     packs = read_addon(input_path)
     context = _manifest_context(packs)
     records = list(_candidates(packs))
@@ -213,13 +218,13 @@ def plan_behavior_exports(input_path, identifier):
                 raise InputError("conflicting behavior entity identifier")
             if pack.uuid not in pack_profiles:
                 pack_profiles[pack.uuid] = _manifest_blockers(pack, context)
-            profiles, blockers = _profiles(row, doc, entity, pack_profiles[pack.uuid], spawn, members)
-            if not any(profile["accepted"] for profile in profiles.values()):
+            profiles, blockers, postspawn = _profiles(row, doc, entity, pack_profiles[pack.uuid], spawn, members)
+            if not postspawn and not any(profile["accepted"] for profile in profiles.values()):
                 raise InputError("no supported base behavior pieces" + (": " + "; ".join(blockers) if blockers else ""))
         except InputError as exc:
             rejected.append(row | {"reason": str(exc)})
         else:
-            selected.append((row | {"blockers": blockers}, profiles))
+            selected.append((row | {"blockers": blockers}, profiles, postspawn))
     return selected, rejected, matched
 
 
@@ -255,18 +260,19 @@ def _resolve_binding(resource_pack, identifier):
     if not isinstance(animations, dict) or any(not alias or not isinstance(clip, str) or not clip.startswith("animation.")
                                                for alias, clip in animations.items()):
         raise InputError(f"{identifier}: unsupported client animation bindings")
+    if len({alias.casefold() for alias in animations}) != len(animations):
+        raise InputError(f"{identifier}: ambiguous client animation aliases")
     scripts = description.get("scripts", {})
     if not isinstance(scripts, dict) or scripts.keys() - {"animate"}:
         raise InputError(f"{identifier}: unsupported client scripts")
-    if "animate" in scripts:
-        animate = scripts["animate"]
-        # Recognize a single declared alias as binding metadata; never execute it.
-        if not isinstance(animate, list) or len(animate) != 1 or not isinstance(animate[0], str) or animate[0] not in animations:
-            raise InputError(f"{identifier}: unsupported client animation trigger")
-        animations = {animate[0]: animations[animate[0]]}
+    animate = scripts.get("animate", [])
+    if "animate" in scripts and (not isinstance(animate, list) or len(animate) != 1
+                                 or not isinstance(animate[0], str) or animate[0] not in animations):
+        raise InputError(f"{identifier}: unsupported client animation trigger")
     return _provenance(resource_pack, path) | {"geometry_id": bindings["geometry"],
             "texture_path": bindings["textures"] + ("" if bindings["textures"].endswith(".png") else ".png"),
-            "clip_ids": sorted(set(animations.values()))}
+            "animations": animations, "animate": animate,
+            "clip_ids": [animations[animate[0]]] if animate else sorted(set(animations.values()))}
 
 
 def resolve_mob(input_path, entity_id):
@@ -285,8 +291,8 @@ def resolve_mob(input_path, entity_id):
         raise InputError(f"{entity_id}: expected one exact behavior entity in the input")
     pack, row, doc, entity = matches[0]
     context = _manifest_context(packs)
-    profiles, blockers = _profiles(row, doc, entity, _manifest_blockers(pack, context),
-                                  _spawn_blockers(packs), _custom_family_members(records))
+    profiles, blockers, _ = _profiles(row, doc, entity, _manifest_blockers(pack, context),
+                                     _spawn_blockers(packs), _custom_family_members(records))
     if blockers:
         raise InputError(f"{entity_id}: {'; '.join(blockers)}")
     if not pack.dependencies:
@@ -297,9 +303,10 @@ def resolve_mob(input_path, entity_id):
 
 
 def validate_visual_selection(profile, geometry_id, texture_path, clip_id):
-    """Require explicit visual selections to agree with the validated client binding."""
+    """Require any supplied overrides to agree with the validated client binding."""
     binding = profile["binding"]
-    if geometry_id != binding["geometry_id"] or texture_path != binding["texture_path"]:
+    if (geometry_id not in (None, binding["geometry_id"])
+            or texture_path not in (None, binding["texture_path"])):
         raise InputError(f"{profile['id']}: geometry and texture must match the linked client entity")
     if clip_id is not None and clip_id not in binding["clip_ids"]:
         raise InputError(f"{profile['id']}: clip must match a linked client animation binding")
