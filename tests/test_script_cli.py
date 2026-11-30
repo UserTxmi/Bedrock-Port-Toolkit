@@ -72,6 +72,7 @@ class ScriptCliTests(unittest.TestCase):
         self.assertEqual([(row["component"], row["line"], row["status"]) for row in item["bindings"]],
                          [("demo:legacy", 6, "blocked"), ("demo:finish", 7, "blocked"), ("demo:nested", 8, "blocked")])
         self.assertEqual(report["metrics"], {"scripts_analyzed": 2, "functions_recognized": 1, "events_recognized": 1,
+                                            "functions_candidates": 0, "events_candidates": 0,
                                             "patterns_recognized": 0, "mechanics_fully_translated": 0,
                                             "mechanics_partially_translated": 0, "elements_unlocked": 0,
                                             "functional_entities_generated": 0, "mechanics_emitted": 0,
