@@ -194,3 +194,36 @@ jobs:
             exit 1
           fi
           test -s "$ENTITY_PROBE_REPORT"
+      - name: Verify auto-linked mob behavior and entity-age playback
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -e
+          python -B -m unittest tests.test_auto_mob_probe
+          scratch=$(mktemp -d)
+          python -B -m tests.auto_mob_probe build "$scratch/input"
+          for mode in animated static; do
+            python -B -m bedrock_port generate-mob "$scratch/input/$mode" "$scratch/$mode" \
+              --entity behavior_probe:hinge > "$scratch/$mode-generation.json"
+          done
+          if ! python -B -m tests.behavior_probe run "$scratch/animated" "$scratch/server" \
+            --cache "$GRADLE_USER_HOME"; then
+            if [[ -f "$scratch/server/server.log" ]]; then tail -n 120 "$scratch/server/server.log"; fi
+            exit 1
+          fi
+          export ENTITY_PROBE_ASSETS="$PWD/tests/entity_client_assets"
+          export BEHAVIOR_CLIENT_ASSETS="$PWD/tests/auto_mob_assets/client"
+          export ENTITY_PROBE_ID=behavior_probe:hinge
+          for mode in animated static; do
+            export ENTITY_PROBE_REPORT="$scratch/$mode.json"
+            if ! LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+              gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/$mode" \
+                -I "$ENTITY_PROBE_ASSETS/overlay.gradle" -I "$PWD/tests/behavior_probe_assets/client/overlay.gradle" \
+                -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true \
+                -Porg.gradle.java.installations.auto-download=false \
+                -Porg.gradle.java.installations.auto-detect=false runClient > "$scratch/$mode-client.log" 2>&1; then
+              tail -n 120 "$scratch/$mode-client.log"
+              exit 1
+            fi
+          done
+          python -B -m tests.auto_mob_probe check "$scratch/animated.json" "$scratch/static.json"

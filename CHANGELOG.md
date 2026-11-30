@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.1
+
+- `generate-mob` now resolves default geometry and PNG bindings from the linked
+  resource pack. Missing or unsupported required dependencies block generation.
+  One supported unconditional `scripts.animate` alias plays by entity age;
+  declaring clips without a trigger leaves the mob static. Explicit `--clip`
+  still selects a bound loop driven by native walk progress.
+- Add CI checks on the [original Hinge auto-link fixture](tests/auto_mob_assets/README.md):
+  five existing native server GameTests on the auto-generated mob, and matched
+  animated and static client pose samples at rest before and after loop wrap.
+  These checks do not establish Bedrock parity, same-input private add-on
+  coverage against v0.6.0, or a verified functional mob from a private add-on.
+- **Standalone analysis only:** analyze the post-spawn state of a bounded,
+  unconditional `minecraft:entity_spawned` component-group addition. This does
+  not add event or component-group execution to generated mobs. Issues #4 and
+  #9 remain pending; scripts and complex mechanics are deferred to v0.7.0.
+
 ## 0.6.0
 
 - Add opt-in `export-behaviors` for partial, reusable base physics and goal

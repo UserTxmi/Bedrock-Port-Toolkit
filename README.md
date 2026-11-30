@@ -147,7 +147,7 @@ Use fresh output directories outside the input:
 
 ```sh
 python -B -m bedrock_port export-behaviors INPUT PROFILE_OUTPUT --id example:mob
-python -B -m bedrock_port generate-mob INPUT MOB_OUTPUT --entity example:mob --geometry geometry.example --texture textures/entity/example.png
+python -B -m bedrock_port generate-mob INPUT MOB_OUTPUT --entity example:mob
 ```
 
 - **Partial: `export-behaviors`.** Writes reusable JSON for recognized base
@@ -158,14 +158,39 @@ python -B -m bedrock_port generate-mob INPUT MOB_OUTPUT --entity example:mob --g
   The report says `partial` when it writes profiles and `no_artifacts` when it
   creates no output directory.
 - **Functional: `generate-mob`.** Generates one summonable Minecraft Java 26.3
-  Fabric mob under its exact custom ID. Geometry and the pack-relative PNG
-  must match the default bindings of the same client entity in the resource
-  pack linked by exact UUID and version. Generation rejects unsupported
-  behavior rather than silently dropping it. Without `--clip` the model is
-  static. Explicitly pass `--clip ID` to select one supported, bound,
-  positive-duration loop. It plays with native walk progress and leaves the
-  mob in its bind pose at rest; it does not translate Bedrock controllers,
-  animation events, or combat animations.
+  Fabric mob under its exact custom ID. It resolves the default geometry and
+  pack-relative PNG from the same client entity in the resource pack linked by
+  exact UUID and version. Optional `--geometry` and `--texture` values must
+  match those defaults. Without `--clip`, a single supported unconditional
+  `scripts.animate` alias plays by entity age; with no trigger the model is
+  static. Explicit `--clip ID` selects a supported bound, positive-duration
+  loop and opts into retiming by native walk progress, leaving the mob in its
+  bind pose at rest. Unsupported or unresolved required bindings block
+  generation; Bedrock controllers, animation events, and combat animations
+  are not translated.
+
+#### Conditional postspawn profiles (v0.6.1)
+
+`export-behaviors` keeps base JSON under `namespace/name.physics.json` and
+`namespace/name.goals.json`, listed in each report row's `outputs`. For an
+entity with exactly one `minecraft:entity_spawned` event containing a direct,
+unconditional `add` of every declared group exactly once, the exporter can
+also normalize the effective physics and goals after that one invocation.
+Base and group component keys must be disjoint, and every effective component
+and goal dependency must pass the profile analyzers. Rejected graphs produce
+no postspawn files; graph and component blockers are reported alongside the
+base diagnostics.
+
+Conditional files are listed under `postspawn.outputs` and written separately
+under `namespace/.postspawn/`. Each records the spawn event, sorted active
+groups, and an empty `transitions` list (no runtime dispatch is implemented).
+These are declaration-time profiles, not snapshots of live health or goals.
+They assume the event ran exactly once and do not cover alternate entry,
+external dispatch, reinitialization, or save/load. `generate-mob` therefore
+rejects these entities even when the local graph can be projected. Count base
+and postspawn artifacts separately; neither is evidence of runtime parity.
+
+#### Native behavior limits
 
 The native subset maps current/max health, melee damage, movement speed,
 knockback resistance, collision-box dimensions, gravity and ground collision,
