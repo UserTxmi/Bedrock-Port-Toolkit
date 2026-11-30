@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "integration_probe_host",
+  "version": "1.0.0",
+  "name": "Existing Integration Probe Host",
+  "environment": "server",
+  "entrypoints": {"main": ["integrationprobe.ProbeHost"]},
+  "depends": {"fabricloader": ">=0.20.1", "minecraft": "26.3", "java": ">=25"}
+}

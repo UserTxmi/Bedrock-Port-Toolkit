@@ -1,0 +1,37 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19.6'
+}
+
+version = '1.0.0'
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+    mavenCentral()
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+fabricApi.configureTests {
+    createSourceSet = true
+    modId = 'bedrock_port_gametest'
+    enableClientGameTests = false
+}
+
+loom {
+    mods {
+        integration_probe_host { sourceSet sourceSets.main }
+    }
+}
+
+def fabricApiVersion = '0.167.0+26.3'
+dependencies {
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation("net.fabricmc.fabric-api:fabric-api:${fabricApiVersion}") {
+        exclude group: 'net.fabricmc.fabric-api', module: 'fabric-client-gametest-api-v1'
+        exclude group: 'net.fabricmc.fabric-api', module: 'fabric-gametest-api-v1'
+    }
+    gametestRuntimeOnly fabricApi.module('fabric-gametest-api-v1', fabricApiVersion)
+}
