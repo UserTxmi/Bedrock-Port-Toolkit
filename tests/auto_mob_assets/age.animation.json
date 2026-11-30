@@ -1,0 +1,10 @@
+{
+  "format_version": "1.8.0",
+  "animations": {
+    "animation.hinge_probe.age": {
+      "animation_length": 1,
+      "loop": true,
+      "bones": {"stem": {"position": {"0": [0, 0, 0], "1": [8, -4, -2]}}}
+    }
+  }
+}
