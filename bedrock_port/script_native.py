@@ -8,10 +8,11 @@ from .generator import _BUILD, _SETTINGS, _json
 from .ownership import GENERATED, PREVIEW_MARKER
 from .planner import _identifier
 from .reader import InputError, read_addon, read_definition_json, safe_path
-from .recipe_loot import valid_definition_version
 from .script_report import analyze_script_packs
 
 
+# Direct V2 item binding layouts evidenced by the public fixture and the sealed pilot.
+_DIRECT_ITEM_VERSIONS = ("1.21.100", "1.26.0")
 _TAG = re.compile(r"[A-Za-z0-9_:.+-]{1,255}")
 _FOOD_COMPONENTS = {"minecraft:food", "minecraft:use_animation", "minecraft:use_modifiers", "minecraft:max_stack_size"}
 
@@ -21,10 +22,24 @@ def _java_float(value):
 
 
 def _food(document, path, component):
-    if not valid_definition_version("minecraft:item", document.get("format_version")):
-        raise InputError(f"{path}: unsupported item format_version")
+    if document.get("format_version") not in _DIRECT_ITEM_VERSIONS:
+        raise InputError(f"{path}: unsupported item format_version for direct custom components")
     item = document["minecraft:item"]
+    if set(document) != {"format_version", "minecraft:item"} or set(item) != {"description", "components"}:
+        raise InputError(f"{path}: unsupported item definition fields")
+    description = item["description"]
+    if description.keys() - {"identifier", "menu_category"}:
+        raise InputError(f"{path}: unsupported item description fields")
+    if "menu_category" in description:
+        menu = description["menu_category"]
+        if (not isinstance(menu, dict) or menu.keys() - {"category", "group", "is_hidden_in_commands"}
+                or menu.get("category") not in ("construction", "nature", "equipment", "items", "none")
+                or ("group" in menu and not isinstance(menu["group"], str))
+                or ("is_hidden_in_commands" in menu and type(menu["is_hidden_in_commands"]) is not bool)):
+            raise InputError(f"{path}: unsupported item menu_category")
     fields = item["components"]
+    if "minecraft:custom_components" in fields:
+        raise InputError(f"{path}: minecraft:custom_components is not supported with a direct custom component binding")
     if fields[component] != {}:
         raise InputError(f"{path}: the selected component must have empty binding parameters")
     food = fields.get("minecraft:food")
@@ -57,9 +72,8 @@ def _food(document, path, component):
     if any(value and not _java_float(value) for value in (saturation, movement)):
         raise InputError(f"{path}: saturation or movement underflows Java float precision")
     extra = sorted(fields.keys() - _FOOD_COMPONENTS - {component})
-    if (set(document) != {"format_version", "minecraft:item"} or set(item) != {"description", "components"}
-            or set(item["description"]) != {"identifier"}):
-        extra.append("item metadata outside the native subset")
+    if "menu_category" in description:
+        extra.append("description.menu_category")
     return {
         "nutrition": nutrition, "saturation_modifier": saturation, "always_edible": always_edible,
         "duration": duration, "use_ticks": int(use_ticks), "movement_modifier": movement, "stack_size": stack_size,

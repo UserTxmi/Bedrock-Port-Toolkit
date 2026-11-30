@@ -183,6 +183,78 @@ class NativeMechanicTests(unittest.TestCase):
         self.assertEqual(report['metrics']['mechanics_partially_translated'], 1)
         self.assertEqual(report['metrics']['elements_unlocked'], 0)
 
+    def test_direct_binding_requires_an_evidenced_item_version_in_both_modes(self):
+        script = self.input / SCRIPT
+        script.write_text(script.read_text().replace(" && eater.hasTag('orchard_ready')", ''), encoding='utf-8')
+        path = self.input / DEFINITION
+        document = json.loads(path.read_text())
+        for version in ('1.20.80', '1.21.90', '1.26.1', '99.0.0', [1, 21, 100], None):
+            with self.subTest(version=version):
+                document['format_version'] = version
+                path.write_text(json.dumps(document), encoding='utf-8')
+                for flags in ((), ('--partial',)):
+                    self.rejected(f'{DEFINITION}: unsupported item format_version for direct custom components', *flags)
+                self.assertFalse(self.output.parent.exists())
+
+    def test_real_schema_version_keeps_the_native_food_subset_on_partial_carrier(self):
+        path = self.input / DEFINITION
+        document = json.loads(path.read_text())
+        document['format_version'] = '1.26.0'
+        item = document['minecraft:item']
+        item['description']['menu_category'] = {'category': 'items', 'group': 'fixture_group'}
+        item['components']['minecraft:icon'] = {'textures': {'default': 'orchard_test_icon'}}
+        item['components']['minecraft:tags'] = {'tags': ['orchard_lab:test_tag']}
+        del item['components']['minecraft:food']['saturation_modifier']
+        path.write_text(json.dumps(document), encoding='utf-8')
+        self.rejected('mechanic is partial; generation requires --partial')
+        report = self.generated('--partial')
+        self.assertEqual(report['status'], 'partial')
+        self.assertEqual(report['metrics']['elements_unlocked'], 0)
+        self.assertEqual(report['unsupported_item_fields'], ['minecraft:icon', 'minecraft:tags', 'description.menu_category'])
+        java, = self.output.glob('src/generated/main/java/**/MechanicMod.java')
+        source = java.read_text()
+        self.assertIn('.nutrition(3)', source)
+        self.assertIn('.saturationModifier(0.0f)', source)
+        for unsupported in ('orchard_test_icon', 'orchard_lab:test_tag', 'fixture_group'):
+            self.assertNotIn(unsupported, source)
+
+    def test_unsupported_schema_or_binding_never_generates_a_carrier(self):
+        path = self.input / DEFINITION
+        original = path.read_text()
+        for form, message in (
+            ('envelope', 'unsupported item definition fields'),
+            ('body', 'unsupported item definition fields'),
+            ('description', 'unsupported item description fields'),
+            ('legacy-only', f'no unambiguous supported binding of {COMPONENT} to {ITEM}'),
+            ('mixed', 'minecraft:custom_components is not supported with a direct custom component binding'),
+            ('parameters', 'the selected component must have empty binding parameters'),
+            ('food', 'food or use values are outside the native subset'),
+        ):
+            with self.subTest(form=form):
+                document = json.loads(original)
+                item = document['minecraft:item']
+                fields = item['components']
+                if form == 'envelope':
+                    document['use_beta_features'] = True
+                elif form == 'body':
+                    item['events'] = {}
+                elif form == 'description':
+                    item['description']['experimental'] = True
+                elif form == 'legacy-only':
+                    del fields[COMPONENT]
+                    fields['minecraft:custom_components'] = [COMPONENT]
+                elif form == 'mixed':
+                    fields['minecraft:custom_components'] = ['orchard_lab:other']
+                elif form == 'parameters':
+                    fields[COMPONENT] = {'amplifier': 3}
+                else:
+                    fields['minecraft:food']['saturation_modifier'] = 'normal'
+                path.write_text(json.dumps(document), encoding='utf-8')
+                expected = message if form == 'legacy-only' else f'{DEFINITION}: {message}'
+                for flags in ((), ('--partial',)):
+                    self.rejected(expected, *flags)
+                self.assertFalse(self.output.parent.exists())
+
     def test_ambiguous_bound_item_does_not_write_even_in_partial_mode(self):
         shutil.copyfile(self.input / DEFINITION, self.input / 'items/duplicate.json')
         self.rejected(f'expected exactly one item definition for {ITEM}', '--partial')
