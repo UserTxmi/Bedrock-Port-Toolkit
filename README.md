@@ -6,13 +6,19 @@ Requires Python 3.11 or newer. From a local checkout, no installation is needed:
 
 ```sh
 python -m bedrock_port inspect INPUT
+python -m bedrock_port inspect INPUT --summary
 python -m bedrock_port convert INPUT OUTPUT
 python -m tests.fixtures DIRECTORY
 python -B -m unittest discover
 ```
 
 `inspect` reads an unpacked add-on or ZIP-based `.mcaddon`/`.mcpack` without
-extracting it. Its JSON inventory classifies entries as `automatic`, `manual`, or
+extracting it. The default output is JSON; redirect it as before with
+`python -m bedrock_port inspect INPUT > inventory.json`. Use `--summary` for a
+human-readable report with the add-on and its version, compatibility counts
+and percentages, a breakdown by content type, reasons, and elapsed time.
+
+The JSON inventory classifies entries as `automatic`, `manual`, or
 `unsupported` in the `compatibility` field and counts them in
 `compatibility_totals`. Separately, `status: planned` means `convert` emits
 all or part of the entry. Partial conversions are `manual` and list their
@@ -130,7 +136,7 @@ or exact pixel fidelity.
 These original fixtures show what the client checks cover, not how many models
 or clips are now convertible on private add-ons. Same-input model and clip
 coverage deltas against v0.5.0 and client validation on the original add-ons
-remain unverified. Issue #3 remains pending.
+remain unverified.
 
 ## Convert structures
 

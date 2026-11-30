@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.2
+
+- Add `inspect --summary` for a human-readable compatibility report. JSON
+  remains the default. (#3)
+- Report supported creative-menu metadata without rejecting otherwise
+  supported definitions that declare a group or command visibility. Those
+  menu semantics still require manual work. (#5)
+- Accept the exact `1.12` format version for otherwise supported shaped and
+  shapeless crafting recipes. Other recipe formats are unchanged. (#6)
+- Accept empty `.mcstructure` entity lists with `TAG_Byte` as the element type.
+  Structures containing entities are still not converted. (#7)
+
 ## 0.5.1
 
 - Extend the supported geometry subset to `1.21.0` and `1.26.0` and add
