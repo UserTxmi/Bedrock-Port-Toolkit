@@ -13,6 +13,7 @@ from .script_bindings import diagnostic, index_definitions, _locations
 from .script_graph import DeclarativeAsset, EffectScope, ScriptModule, analyze_script_graph
 from .script_linkage import ScriptLinkages, registration_attempts, registration_evidence
 from .script_patterns import recognize_script
+from .script_state import analyze_state_flow
 
 
 _MANUAL = "Trace this behavior and implement its native equivalent manually; it is not proven independent."
@@ -163,7 +164,8 @@ def _inventory(pack, entries, declarations, assets):
             pending = [row for row in pending if bisect_left(inert_specifiers, row["span"]["start"]) ==
                        bisect_left(inert_specifiers, row["span"]["end"])]
         for row in pending:
-            diagnostics.append(_from_span(row["code"], path, _MANUAL, row.get("span"), message=row["message"]))
+            if "helper" not in row:  # Registration evidence reports structured helper failures once.
+                diagnostics.append(_from_span(row["code"], path, _MANUAL, row.get("span"), message=row["message"]))
         patterns.extend(dict(pattern, path=path, pack_uuid=pack.uuid, pack_source=pack.source) for pattern in recognized)
         attempts = list(registration_attempts(script.scan.tokens, recognized))
         for attempt in attempts:
@@ -197,7 +199,8 @@ def _inventory(pack, entries, declarations, assets):
                                "missing_module", "module_case_mismatch", "ambiguous_module"}
                for row in graph["diagnostics"]):
             loading_blocked = True
-    return scripts, patterns, graph, closure_complete, loading_blocked, diagnostics
+    state_flow = analyze_state_flow(graph_input) if entries else None
+    return scripts, patterns, graph, closure_complete, loading_blocked, diagnostics, state_flow
 
 
 def _geometry_assets(pack, diagnostics):
@@ -254,6 +257,8 @@ def analyze_script_packs(packs):
     behavior pending; ``blocked`` lacks a safe selector or required local proof.
     Output emitters must validate item semantics, target API compatibility and
     output ownership separately; this report never overrides conversion gates.
+    ``state_flow`` inventories candidate sites in manifest-reached scripts only.
+    Its aggregate counts and lexical contexts are not execution or writer proof.
     """
     packs = tuple(packs)
     closures, pack_issues = _dependencies(packs)
@@ -270,7 +275,8 @@ def analyze_script_packs(packs):
                 companion = by_id[edges[0]["to"]["uuid"]]
                 companions[pack.uuid] = companion
                 geometry = _geometry_assets(companion, diagnostics)
-        scripts, patterns, graph, closure_complete, loading_blocked, script_diagnostics = _inventory(pack, entries, declarations, geometry)
+        scripts, patterns, graph, closure_complete, loading_blocked, script_diagnostics, state_flow = _inventory(
+            pack, entries, declarations, geometry)
         assets, asset_diagnostics = index_definitions(pack)
         for asset in assets:
             definitions[asset["kind"], asset["id"]].append((pack.uuid, asset))
@@ -291,14 +297,24 @@ def analyze_script_packs(packs):
                                   registrations=[], patterns=patterns, items=[a for a in assets if a["kind"] == "items"],
                                   other_content=[a for a in assets if a["kind"] != "items"],
                                   diagnostics=diagnostics + script_diagnostics + asset_diagnostics)
+        if state_flow is not None:
+            records[pack.uuid]["state_flow"] = state_flow
     for record, path, row in registration_evidence(records, packs):
-        record["diagnostics"].append(_from_span(row["code"], path, _MANUAL, row["span"], message=row["message"]))
+        details = {key: row[key] for key in ("helper", "call_span", "definition_span", "span") if key in row}
+        if "helper" not in details:
+            details.clear()
+        record["diagnostics"].append(_from_span(row["code"], path, _MANUAL, row["span"],
+                                                message=row["message"]) | details)
     _limit_geometry_proofs(records, companions, pack_issues)
     _resolve_bindings(records, definitions, closures)
     records = list(records.values())
     scripts = [row for pack in records for row in pack["scripts"]]
     registrations = [row for pack in records for row in pack["registrations"]]
-    return dict(packs=records, pending_v0_7_x=["unknown and indirect JavaScript effects", "tag production and persistent state",
+    state_flows = [pack["state_flow"] for pack in records if "state_flow" in pack]
+    state_flow_metrics = dict(candidate_sites=sum(len(flow["sites"]) for flow in state_flows),
+                              key_groups=sum(len(flow["keys"]) for flow in state_flows),
+                              wrapper_key_groups=sum(len(flow["wrapper_keys"]) for flow in state_flows))
+    return dict(packs=records, state_flow_metrics=state_flow_metrics, pending_v0_7_x=["unknown and indirect JavaScript effects", "tag production and persistent state",
                                               "arbitrary callbacks, dynamic imports and cross-pack scripts",
                                               "block, entity and other item mechanics"],
                 metrics=dict(scripts_analyzed=len(scripts),
