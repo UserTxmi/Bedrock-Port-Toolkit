@@ -73,18 +73,33 @@ The standalone exporters write normalized JSON, not textures or a Fabric
 project. `--id` is repeatable; omit it to export all supported entries. The
 stdout report lists provenance, rejections, and unmatched IDs, and no directory
 is created if nothing qualifies. Models preserve supported bone hierarchies,
-pivots, rotations, and modern cuboid box UVs in Java model space. Clips and
-optional repeatable `--sample` poses use Bedrock-local transforms and time in
-seconds. Clips support numeric translation, rotation, and scale with constant
-or linear keyframed tracks. Legacy geometry, meshes, per-face UVs, animation
-controllers, MoLang, custom timing, blending, and events are not translated.
+pivots, and rotations in Java model space. In v0.5.1, the supported modern
+geometry subset gains versions `1.21.0` and `1.26.0` alongside `1.12.0`
+and `1.16.0`. It accepts single-axis planes and explicit per-face UV
+rectangles with signed spans; fractional sizes are supported for per-face
+geometry, not box UVs. Undeclared faces are omitted for per-face geometry.
+Legacy geometry, meshes, per-face UV rotation and material assignments, and
+model or texture variants are not translated.
+
+`export-animations` and `generate-entity` accept `1.10.0` alongside
+`1.8.0` and unversioned clips. Translation, rotation, and scale support
+constant and linear keyframed tracks. Alongside numeric components, both
+commands accept a bounded MoLang subset: sine or cosine of `query.anim_time`
+(wrapped for looping clips) or `query.life_time` (unwrapped), with numeric
+frequency, phase, amplitude, and offset. Linear interpolation evaluates both
+endpoints at the current clocks. Standalone exports store the waves as tagged
+JSON data. Optional repeatable `--sample` poses are numeric Bedrock-local
+transforms; sample times are in seconds, and the lifetime clock uses the
+requested sample time clamped at zero without loop wrapping.
 
 `generate-entity` creates a standalone Minecraft Java 26.3 Fabric project for
 one summonable render-only entity, `bedrock_port_generated:preview`. It needs
 an explicit pack-relative PNG matching the model atlas; `--clip` is optional
 and selects a single supported clip. It uses native Java model parts without an
 extra animation library. It does not convert Bedrock behavior or client entity
-bindings, and generation reports `client_validation: not_run`.
+bindings, and generation reports `client_validation: not_run`. General MoLang,
+advanced interpolation, controllers and transitions, clip blending and
+simultaneous playback, custom timing, and events are not translated.
 
 ### Validate the Hinge client fixture
 
@@ -97,6 +112,25 @@ path, and two ordered texture markers against a no-entity framebuffer control.
 Source checks, exports, and successful builds do not prove rendering or playback.
 This fixture does not establish exact pixel fidelity, Bedrock parity, or
 coverage for third-party add-ons.
+
+### Validate the Prism client fixture
+
+The [original Prism fixture and probe commands](tests/visual_extensions_assets/README.md)
+add a separate hosted gate after Hinge, reusing its warmed Gradle home and
+Xvfb/Mesa setup. Prism checks draws in three age windows across a 10-tick loop
+([2, 4), [10, 12), and [18, 20) ticks). Root and child poses and the child axis
+check wrapped animation time, unwrapped entity lifetime, and parent-space
+composition. The framebuffer check compares two marker colors on one declared
+north face of a fractional plane to a no-entity control, checking signed U and V
+directions. Separately, the Java overlay checks that all six polygon normals
+of a generated cuboid agree with its outward winding. The framebuffer does
+not check the rear view, the other face directions, overlapping opposing faces,
+or exact pixel fidelity.
+
+These original fixtures show what the client checks cover, not how many models
+or clips are now convertible on private add-ons. Same-input model and clip
+coverage deltas against v0.5.0 and client validation on the original add-ons
+remain unverified. Issue #3 remains pending.
 
 ## Convert structures
 

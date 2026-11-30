@@ -142,3 +142,17 @@ jobs:
             if [[ -f "$scratch/evidence/client.log" ]]; then tail -n 120 "$scratch/evidence/client.log"; fi
             exit 1
           fi
+      - name: Verify signed face UVs and two-clock playback with Prism
+        shell: bash
+        run: |
+          set -e
+          scratch=$(mktemp -d)
+          python -B -m unittest tests.test_visual_extensions_probe tests.test_entity_client_probe
+          python -B -m tests.visual_extensions_probe build "$scratch/prism-rp"
+          python -B -m bedrock_port generate-entity "$scratch/prism-rp" "$scratch/prism-candidate" \
+            --geometry geometry.prism_probe --texture textures/entity/prism.png \
+            --clip animation.prism_probe.waves
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+            python -B -m tests.visual_extensions_probe run "$scratch/prism-candidate" "$scratch/prism-evidence" \
+            --cache "$GRADLE_USER_HOME" --entity bedrock_port_generated:preview
+          python -B -m tests.visual_extensions_probe check "$scratch/prism-evidence/observed.json"

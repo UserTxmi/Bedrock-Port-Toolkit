@@ -35,7 +35,8 @@ def main(argv=None):
     native.add_argument("output", help="new directory for the Fabric preview project")
     native.add_argument("--geometry", required=True, metavar="ID", help="exact supported geometry identifier")
     native.add_argument("--texture", required=True, metavar="RP_RELATIVE_PATH", help="pack-relative texture path")
-    native.add_argument("--clip", metavar="ID", help="optional supported numeric animation clip identifier")
+    native.add_argument("--clip", metavar="ID",
+                        help="optional animation clip identifier (numeric tracks or supported MoLang waves)")
     args = parser.parse_args(argv)
     try:
         if args.command == "generate-entity":

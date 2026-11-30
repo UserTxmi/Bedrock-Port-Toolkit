@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1
+
+- Extend the supported geometry subset to `1.21.0` and `1.26.0` and add
+  single-axis planes and explicit per-face UV rectangles with signed spans.
+- Accept `1.10.0` clips and bounded sine and cosine transform expressions
+  driven by animation time or entity lifetime in the animation exporter and
+  native preview. Standalone exports store the waves as tagged JSON and can
+  sample numeric poses. Advanced interpolation, animation controllers and
+  transitions, blending and simultaneous clips, and model or texture variants
+  remain unsupported.
+- Add the [original Prism client probe](README.md#validate-the-prism-client-fixture)
+  after Hinge in CI. It checks a signed-UV face and two-clock playback on the
+  native draw path. Private add-on coverage deltas against v0.5.0 and private
+  client parity are not verified. Issue #3 remains pending.
+
 ## 0.5.0
 
 - Add `export-models` and `export-animations` for supported box-UV cuboids and
