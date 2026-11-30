@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.3
+
+- Add `capabilities` and `inspect --unified` for command discovery and
+  source inventory. Keep the existing inspection and conversion modes.
+- Add `plan-port` for deterministic, evidence-backed implementation waves,
+  cycle and blocker diagnostics, and family batches. Bounded impact scores
+  are lower bounds when inexact; ordering is not an effort estimate.
+- Add read-only `compare-project` and `plan-port --project HOST` for
+  static Fabric registration, resource, and conflict hints. Matches need
+  manual review and runtime validation; callback staging still requires
+  manual wiring and does not translate arbitrary scripts.
+- Four source-only workflow tests cover discovery and inventory, dependency
+  ordering and cycles, host-aware recommendations, and legacy inspection,
+  export, and staging protections on independently authored fixtures. They
+  do not establish gameplay fidelity or same-input gains on private add-ons.
+
 ## 0.7.2
 
 - Extend startup registration analysis to a bounded chain of unconditional,

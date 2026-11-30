@@ -65,6 +65,70 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
 
+## Inventory, plan, and compare an existing project
+
+`--help` lists commands; `COMMAND --help` shows its options. For an unpacked
+add-on or `.mcaddon`/`.mcpack` archive, start with these read-only JSON views:
+
+```sh
+python -m bedrock_port capabilities --family planning
+python -m bedrock_port inspect INPUT --unified --details --family worldgen
+python -m bedrock_port compare-project INPUT HOST --details --family item
+python -m bedrock_port plan-port INPUT --project HOST --priority impact --details
+```
+
+- `capabilities` lists syntax and limits without reading either input. Its
+  exact command families are `discovery`, `inventory`, `planning`,
+  `integration`, `conversion`, `structures`, `entities`, and `scripts`.
+- The three analysis views default to compact JSON summaries with omitted
+  counts; `--details` adds evidence and stable source keys. Their `--family`
+  filter selects output only, not what gets scanned or scheduled. Source
+  families are `item`, `block`, `recipe`, `loot_table`, `structure`,
+  `biome`, `worldgen`, `model`, `texture`, `animation`, `entity`,
+  `behavior`, `script`, `mechanic`, and `unknown`.
+- `inspect --unified` distinguishes `automatic` (supported for conversion),
+  `partial` (limited conversion or reusable assets/evidence), `manual` (no
+  supported whole conversion), and `blocked` (an issue must be resolved).
+  These are source assessments, not fidelity claims. `--unified` cannot be
+  combined with the legacy `--summary` or `--rotation` options.
+
+### Read the port plan
+
+Only proven, required implementation edges order the Kahn ready waves
+(`frontiers`). Optional or uncertain implementation links are advisory;
+validation links and unresolved requirements are not invented prerequisites.
+Tarjan strongly connected components (SCCs) report cycles, including
+self-loops. `held` omits cycles, blockers, host conflicts, and dependent
+work from the waves; `waiting_on` lists direct held predecessor components.
+Intersect `implementation_families` with a wave for candidate parallel
+batches, independent only with respect to the proven implementation edges.
+
+`--priority` ranks within a wave. `impact` (default) prefers greater
+schedulable downstream reach, then immediate unlocks (sole remaining
+prerequisite at wave start), same-wave implementation candidates from the
+same family, and compatibility (automatic, partial, manual); family and key
+break ties. `family` sorts by family then key; `lexical` sorts by key. The
+planner rejects more than 50,000 nodes or host observations or 200,000
+edges. Impact uses up to 4,096 edge visits per traversal and 1,000,000 total;
+`exact: false` marks a lower-bound count without truncating readiness or
+cycle analysis. The plan does not estimate effort or guarantee optimality.
+
+### Interpret Fabric host evidence
+
+`compare-project` looks for conventional Fabric metadata, Java source, and
+typed resource paths. `apparent_registration` is a recognized literal
+item/block/entity registration; `present_resource` means a matching path;
+`uncertain_candidate` is an ID string lead only; `missing_or_unobserved` is
+not proof of absence. `conflict` flags duplicate IDs, registrations, or
+resource paths, including destination collisions. The scan is limited to
+16,384 entries, 1 MiB per read file, and 32 MiB total; it does not resolve
+custom source sets, run Gradle or game code, or verify fidelity
+(`verification: not_run`). With `plan-port --project HOST`, apparent
+registrations and matching resource paths become `review_validate_existing`
+work, not completed prerequisites; conflicts are held for manual resolution.
+No command in this workflow writes to the host. For the supported one-callback
+staging workflow, see [Stage Java for an existing Fabric project](#stage-java-for-an-existing-fabric-project).
+
 ## Analyze scripts, generate a native mechanic, or export a callback
 
 Run these opt-in commands on an unpacked add-on or `.mcaddon` / `.mcpack`
