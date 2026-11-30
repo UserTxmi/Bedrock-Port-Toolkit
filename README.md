@@ -138,6 +138,68 @@ or clips are now convertible on private add-ons. Same-input model and clip
 coverage deltas against v0.5.0 and client validation on the original add-ons
 remain unverified.
 
+## Export behavior profiles or generate a functional mob
+
+Version 0.6.0 adds two opt-in commands. In v0.5.2, `generate-entity` produced
+only a render-only preview; a supported entity can now run native Java AI.
+Neither `convert` nor `generate-entity` enables this conversion automatically.
+Use fresh output directories outside the input:
+
+```sh
+python -B -m bedrock_port export-behaviors INPUT PROFILE_OUTPUT --id example:mob
+python -B -m bedrock_port generate-mob INPUT MOB_OUTPUT --entity example:mob --geometry geometry.example --texture textures/entity/example.png
+```
+
+- **Partial: `export-behaviors`.** Writes reusable JSON for recognized base
+  physics and goal pieces, including accepted and rejected components,
+  missing goal dependencies, and blockers. Omit `--id` for all eligible
+  declarations. Exports can recover useful pieces even when the mob cannot
+  be generated; they do not create a Fabric project or imply runtime parity.
+  The report says `partial` when it writes profiles and `no_artifacts` when it
+  creates no output directory.
+- **Functional: `generate-mob`.** Generates one summonable Minecraft Java 26.3
+  Fabric mob under its exact custom ID. Geometry and the pack-relative PNG
+  must match the default bindings of the same client entity in the resource
+  pack linked by exact UUID and version. Generation rejects unsupported
+  behavior rather than silently dropping it. Without `--clip` the model is
+  static. Explicitly pass `--clip ID` to select one supported, bound,
+  positive-duration loop. It plays with native walk progress and leaves the
+  mob in its bind pose at rest; it does not translate Bedrock controllers,
+  animation events, or combat animations.
+
+The native subset maps current/max health, melee damage, movement speed,
+knockback resistance, collision-box dimensions, gravity and ground collision,
+and supported pushability settings. It uses basic terrestrial movement and
+native ground pathfinding, with bounded goals for random strolling, exact
+vanilla cow or player targeting, tracked melee, and following players holding
+wheat. Holding wheat is a passive response (temptation), not feeding, item
+consumption, or a right-click interaction. General family filters, neutral
+retaliation logic, ranged attacks, aquatic or aerial navigation, natural spawn
+rules, direct interactions, nonempty component groups and entity events, and
+scripts are not translated. The generated mob is summonable, not naturally
+spawned. Issues #4 and #9 remain pending; script translation and complex
+mechanics are deferred to v0.7.0.
+
+### Validate the Hinge behavior fixture
+
+The [original Hinge behavior probe](tests/behavior_probe_assets/README.md)
+reproduces both checks on the same generated mob. Ubuntu CI reuses the warmed
+Gradle home and runs the client offline with Xvfb and Mesa software rendering.
+The server requires five named GameTests: spawn health (13/23), damage (3),
+speed (0.27), knockback resistance (0.375), collision box (0.75 × 1.25 × 0.75),
+and gravity; travel along a reachable ground path; exact cow selection over a
+closer pig and survival player; an attributed three-point melee hit with a
+shielded in-range cow and a pig left unwounded; and matched wheat versus
+empty-hand trials over 90 ticks with hands and health unchanged. The route
+check does not prove detours around obstacles.
+
+The client checks a stationary bind pose and two distinct moving poses during
+pursuit on the native model-feature draw path, against the authored offsets
+and native walk phase. This is not a framebuffer, animation-event, or full-loop
+seam check. The original fixture establishes a runtime check for the supported
+subset, not Bedrock parity or a same-input coverage delta against v0.5.2 on
+private add-ons. These release checks use only original fixture assets.
+
 ## Convert structures
 
 ```sh

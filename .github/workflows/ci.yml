@@ -156,3 +156,41 @@ jobs:
             python -B -m tests.visual_extensions_probe run "$scratch/prism-candidate" "$scratch/prism-evidence" \
             --cache "$GRADLE_USER_HOME" --entity bedrock_port_generated:preview
           python -B -m tests.visual_extensions_probe check "$scratch/prism-evidence/observed.json"
+      - name: Verify native mob behavior on the Minecraft server
+        id: behavior_server
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.behavior_probe build "$scratch/input"
+          python -B -m bedrock_port generate-mob "$scratch/input" "$scratch/candidate" \
+            --entity behavior_probe:hinge --geometry geometry.hinge_probe \
+            --texture textures/entity/hinge.png --clip animation.hinge_probe.slide
+          if ! python -B -m tests.behavior_probe run "$scratch/candidate" "$scratch/server" \
+            --cache "$GRADLE_USER_HOME"; then
+            if [[ -f "$scratch/server/server.log" ]]; then tail -n 120 "$scratch/server/server.log"; fi
+            exit 1
+          fi
+          python -B -m tests.behavior_probe check "$scratch/server/results.xml"
+          printf 'scratch=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
+      - name: Verify native mob locomotion poses in the Minecraft client
+        timeout-minutes: 12
+        shell: bash
+        env:
+          BEHAVIOR_SCRATCH: ${{ steps.behavior_server.outputs.scratch }}
+        run: |
+          scratch="$BEHAVIOR_SCRATCH"
+          export ENTITY_PROBE_ASSETS="$PWD/tests/entity_client_assets"
+          export BEHAVIOR_CLIENT_ASSETS="$PWD/tests/behavior_probe_assets/client"
+          export ENTITY_PROBE_ID=behavior_probe:hinge
+          export ENTITY_PROBE_REPORT="$scratch/client-observed.json"
+          if ! LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+            gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$ENTITY_PROBE_ASSETS/overlay.gradle" -I "$BEHAVIOR_CLIENT_ASSETS/overlay.gradle" \
+            -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true \
+            -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false runClient > "$scratch/client.log" 2>&1; then
+            tail -n 120 "$scratch/client.log"
+            exit 1
+          fi
+          test -s "$ENTITY_PROBE_REPORT"

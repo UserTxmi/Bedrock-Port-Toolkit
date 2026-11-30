@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+- Add opt-in `export-behaviors` for partial, reusable base physics and goal
+  JSON. It reports blockers and does not create a runnable mod.
+- Add opt-in `generate-mob` for a functional, summonable Minecraft Java 26.3
+  Fabric mob. Beyond v0.5.2's render-only preview, it maps bounded attributes,
+  collision dimensions, ground navigation, strolling, exact cow or player
+  targeting, tracked melee, and following held wheat (not right-click
+  interaction). A compatible locomotion loop requires explicit `--clip`.
+- Add server and client CI gates for the [original Hinge behavior fixture](tests/behavior_probe_assets/README.md).
+  The server checks live attributes, ground travel, targeting, melee, and
+  held wheat against an empty-hand control. The client checks idle and moving
+  poses on the native draw path. These checks do not prove Bedrock parity or
+  quantify coverage on private add-ons against v0.5.2.
+- Natural spawning, aquatic or aerial movement, ranged attacks, direct player
+  interactions, component groups, and events are not translated. Issues #4
+  and #9 remain pending; scripts and complex mechanics are deferred to v0.7.0.
+
 ## 0.5.2
 
 - Add `inspect --summary` for a human-readable compatibility report. JSON
