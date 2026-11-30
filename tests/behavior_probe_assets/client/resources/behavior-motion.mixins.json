@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "bedrockport.behaviorprobe.mixin",
+  "client": ["ObserveMotion"],
+  "injectors": {"defaultRequire": 1}
+}

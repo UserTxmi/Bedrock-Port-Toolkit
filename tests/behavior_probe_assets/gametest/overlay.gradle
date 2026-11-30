@@ -1,0 +1,15 @@
+// Redirect only the disposable GameTest source set. Keep the generated main sources intact.
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    def overlay = new File(System.getenv('BEHAVIOR_PROBE_ASSETS'))
+    project.sourceSets.gametest.java.setSrcDirs([new File(overlay, 'java')])
+    project.sourceSets.gametest.resources.setSrcDirs([new File(overlay, 'resources')])
+    project.dependencies.add('gametestImplementation',
+            project.fabricApi.module('fabric-gametest-api-v1', '0.167.0+26.3'))
+    project.loom.runs.named('gameTest') {
+        vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+        systemProperties.put('fabric-api.gametest.filter', 'bedrock_port_gametest:*')
+        systemProperties.put('fabric-api.gametest.report-file', System.getenv('BEHAVIOR_PROBE_REPORT'))
+    }
+    project.tasks.named('runGameTest') { enabled = true }
+}

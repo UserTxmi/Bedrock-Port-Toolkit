@@ -1,0 +1,13 @@
+// Reuse the original client harness's isolated source set and Fabric launch.
+// Only the fixture-specific scene and observation classes live here.
+gradle.rootProject { project ->
+    project.pluginManager.withPlugin('net.fabricmc.fabric-loom') {
+        def assets = new File(System.getenv('BEHAVIOR_CLIENT_ASSETS'))
+        def probe = project.sourceSets.named('entityProbe').get()
+        probe.java.setSrcDirs([new File(assets, 'java')])
+        probe.resources.setSrcDirs([new File(assets, 'resources')])
+        project.loom.runs.named('client') {
+            property 'fabric.client.gametest.testModResourcesPath', new File(assets, 'resources').absolutePath
+        }
+    }
+}

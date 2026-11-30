@@ -1,0 +1,23 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "behavior_probe:hinge",
+      "materials": {
+        "default": "entity"
+      },
+      "geometry": {
+        "default": "geometry.hinge_probe"
+      },
+      "textures": {
+        "default": "textures/entity/hinge"
+      },
+      "animations": {
+        "slide": "animation.hinge_probe.slide"
+      },
+      "render_controllers": [
+        "controller.render.default"
+      ]
+    }
+  }
+}
