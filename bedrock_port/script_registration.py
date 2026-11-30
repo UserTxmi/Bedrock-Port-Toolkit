@@ -1,8 +1,8 @@
 """Account for startup registration in a closed subset, not arbitrary JavaScript.
 
-Unmatched code is unknown, even when it never spells a registration API. Only
-literal constants, tracked local aliases, static side-effect imports, and a
-closed startup/handler grammar can exclude competing registration here.
+Unmatched code is unknown, even when it never spells a registration API. The
+closed startup grammar tracks literal constants, immutable aliases, static
+side-effect imports and explicit, once-called local helper declarations.
 """
 from collections import ChainMap, defaultdict
 from collections.abc import Mapping
@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 import re
 
 from .script_analysis import MAX_MODULES
+from .script_helpers import _Helpers, _HelperCall, _HelperFailure
 from .script_patterns import _ConsumePattern, _Matcher, _Mismatch, _consume
 from .script_tokens import MAX_SOURCE_CHARS, Span, scan_script
 
@@ -38,6 +39,7 @@ class _Site:
     pattern: _ConsumePattern
     startup: Span | None = None
     function: Span | None = None
+    helpers: tuple[_HelperCall, ...] = ()
 
 
 @dataclass
@@ -132,7 +134,38 @@ def _site(m, bindings, conditional):
     return _Site(component.value, m.span(start), conditional, component.spans, receiver.spans, pattern)
 
 
-def _startup_body(m, bindings, sites, *, conditional=False):
+def _helper_call(m, name, bindings, sites, helpers, globals_, chain, conditional):
+    definition, call = helpers.enter(m, name, chain, conditional)
+    frame = ChainMap({}, globals_)
+    try:
+        m.exact(name, '(')
+        for i, parameter in enumerate(definition.parameters):
+            if parameter in globals_:
+                raise helpers.failure(call, 'shadowed-binding', 'A helper parameter may not shadow a tracked module binding.')
+            if i:
+                m.exact(',')
+            value = _value(m, bindings)
+            if value.kind not in {'string', 'registry', 'payload'}:
+                m.fail('Only proven strings or startup capabilities may cross a helper call.')
+            frame[parameter] = value
+        m.exact(')', ';')
+    except _HelperFailure:
+        raise
+    except _Mismatch as problem:
+        raise helpers.failure(call, 'unproven-registration-helper-arguments', problem.message, problem.span) from problem
+    body = _Matcher(m.tokens, m.eof)
+    body.index = definition.body
+    try:
+        _startup_body(body, frame, sites, helpers, globals_, chain=(*chain, call))
+        if body.index != definition.end:
+            body.fail('Helper body did not end at its declaration boundary.')
+    except _HelperFailure:
+        raise
+    except _Mismatch as problem:
+        raise helpers.failure(call, 'unproven-registration-helper-body', problem.message, problem.span) from problem
+
+
+def _startup_body(m, bindings, sites, helpers, globals_, *, chain=(), conditional=False):
     m.exact('{')
     while m.peek() != '}':
         if m.peek() == 'const':
@@ -145,9 +178,13 @@ def _startup_body(m, bindings, sites, *, conditional=False):
                     m.fail('Startup condition is outside the supported grammar.', 'unproven-startup-statement')
                 m.exact(name)  # A bare tracked binding's truthiness has no getter or call.
             m.exact(')')
-            _startup_body(m, ChainMap({}, bindings), sites, conditional=True)
+            _startup_body(m, ChainMap({}, bindings), sites, helpers, globals_, chain=chain, conditional=True)
+        elif helpers and m.peek() in helpers.definitions and helpers.structure.text(m.index + 1) == '(':
+            _helper_call(m, m.peek(), bindings, sites, helpers, globals_, chain, conditional)
         elif m.peek() in bindings and bindings[m.peek()].kind in {'registry', 'payload'}:
-            sites.append(_site(m, bindings, conditional))
+            site = _site(m, bindings, conditional)
+            site.helpers = chain
+            sites.append(site)
         else:
             m.fail('Cannot exclude registry access or escape in this startup statement.', 'unproven-startup-statement')
     m.exact('}')
@@ -157,7 +194,9 @@ def _subscription(m, system):
     m.exact(system, '.', 'beforeEvents', '.', 'startup', '.', 'subscribe', '(')
 
 
-def _inspect_module(raw: str | bytes) -> _Module:
+def _inspect_module(raw: str | bytes, *, registration_helpers=False) -> _Module:
+    # The default remains a source-local callback artifact proof. Expanding a
+    # helper through an invocation belongs to registration analysis only.
     module = _Module()
     if isinstance(raw, bytes):
         if len(raw) > MAX_SOURCE_CHARS * 4:
@@ -209,6 +248,12 @@ def _inspect_module(raw: str | bytes) -> _Module:
         function = None
         if system is None or m.peek() not in {system, 'function'}:
             m.fail('Cannot exclude registration effects outside the supported module grammar.', 'unproven-module-statement')
+        helpers = None
+        if registration_helpers and m.peek() == 'function':
+            helpers = _Helpers(m)
+            while m.peek() == 'function' and not helpers.is_startup(m, system):
+                name = helpers.declare(m, bindings)
+                bindings[name] = _Value('helper', name, ())
         if m.peek() == 'function':
             start = m.index
             m.exact('function')
@@ -217,7 +262,7 @@ def _inspect_module(raw: str | bytes) -> _Module:
             name = m.binding()
             bindings[name] = _Value('function', name, ())
             body_bindings = _parameter(m, bindings, named=True)
-            _startup_body(m, body_bindings, module.sites)
+            _startup_body(m, body_bindings, module.sites, helpers, bindings)
             function = m.span(start)
             startup_start = m.index
             _subscription(m, system)
@@ -226,13 +271,17 @@ def _inspect_module(raw: str | bytes) -> _Module:
             startup_start = m.index
             _subscription(m, system)
             body_bindings = _parameter(m, bindings, named=False)
-            _startup_body(m, body_bindings, module.sites)
+            _startup_body(m, body_bindings, module.sites, helpers, bindings)
         m.exact(')', ';')
+        if helpers:
+            helpers.finish()
         startup = m.span(startup_start)
         for site in module.sites:
             site.startup = startup
             site.function = function
             site.pattern.spans.update(registration=site.span, startup=startup, **{'import': import_span})
+            if site.helpers:
+                site.pattern.spans['helper_call'] = site.helpers[0].call_span
         if m.peek() is not None:
             m.fail('Unaccounted source follows the startup subscription.', 'unproven-module-statement')
     except _Mismatch as err:
@@ -269,11 +318,10 @@ def analyze_registrations(sources: Mapping[str, str | bytes], resolved_imports: 
             diagnostic(path, 'registration-analysis-limit', 'Supplied source exceeds the registration analysis budget.', _ORIGIN)
             unknown = True
             break
-        module = _inspect_module(raw)
+        module = _inspect_module(raw, registration_helpers=True)
         accounted = True
         if module.failure is not None:
-            err = module.failure
-            diagnostic(path, err.code, err.message, err.span)
+            diagnostics.append(dict(path=path, **asdict(module.failure)))
             accounted = False
         for specifier, span in module.imports:
             target = resolved_imports.get((path, specifier))
@@ -291,6 +339,8 @@ def analyze_registrations(sources: Mapping[str, str | bytes], resolved_imports: 
                                        receiver=[asdict(span) for span in site.receiver_spans],
                                        startup=asdict(site.startup) if site.startup else None,
                                        startup_function=asdict(site.function) if site.function else None))
+            if site.helpers:
+                row['provenance']['helpers'] = [asdict(call) for call in site.helpers]
             grouped[site.component].append(row)
             rows.append(row)
     duplicate_ids = {component for component, group in grouped.items()
@@ -304,7 +354,7 @@ def analyze_registrations(sources: Mapping[str, str | bytes], resolved_imports: 
         elif execution == 'startup' and component in duplicate_ids:
             status = 'duplicate'
             code, message = 'duplicate-registration', 'Component has multiple unconditional startup registrations.'
-        elif unknown or len(grouped[component]) > 1:
+        elif execution == 'unproven' or unknown or len(grouped[component]) > 1:
             status = 'ambiguous'
             code = None
         else:

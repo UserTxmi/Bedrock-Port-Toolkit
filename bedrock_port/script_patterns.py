@@ -193,7 +193,7 @@ def recognize_script(path: str, raw: str | bytes) -> dict:
     """
     from .script_registration import _inspect_module
 
-    module = _inspect_module(raw)
+    module = _inspect_module(raw, registration_helpers=True)
     result = {'path': path, 'closed': False, 'patterns': [], 'diagnostics': []}
     if module.failure is not None:
         result['diagnostics'] = [asdict(module.failure)]
