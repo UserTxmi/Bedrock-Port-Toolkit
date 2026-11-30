@@ -2,9 +2,11 @@
 import argparse
 import json
 import sys
+from time import perf_counter
 
 from .entity_export import configure_export_commands, export_entities
 from .generator import convert_addon
+from .inspect_summary import render_summary
 from .partial_export import CONSTRAINTS, export_structures
 from .planner import plan_addon
 from .reader import InputError
@@ -15,6 +17,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="inventory supported and unsupported content")
     inspect.add_argument("input", help="directory or ZIP-based Bedrock archive")
+    inspect.add_argument("--summary", action="store_true",
+                         help="show a concise compatibility summary (default: full JSON report)")
     convert = commands.add_parser("convert", help="generate a Fabric project from supported content")
     convert.add_argument("input", help="directory or ZIP-based Bedrock archive")
     convert.add_argument("output", help="separate directory for the generated project")
@@ -47,6 +51,9 @@ def main(argv=None):
             report = export_entities(args.input, args.output, models=args.command == "export-models",
                                      identifiers=args.id, samples=getattr(args, "sample", ()))
         else:
+            summarize = args.command == "inspect" and args.summary
+            if summarize:
+                started = perf_counter()
             plan = plan_addon(args.input, rotation=args.rotation)
             if args.command == "export-structures":
                 report = export_structures(plan, args.input, args.output, rotation=args.rotation)
@@ -54,6 +61,9 @@ def main(argv=None):
                 report = convert_addon(plan, args.input, args.output)
             else:
                 report = plan.report()
+                if summarize:
+                    print(render_summary(report, perf_counter() - started))
+                    return 0
     except (InputError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
