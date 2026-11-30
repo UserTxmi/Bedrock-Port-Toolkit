@@ -76,7 +76,8 @@ class ScriptCliTests(unittest.TestCase):
                                             "patterns_recognized": 0, "mechanics_fully_translated": 0,
                                             "mechanics_partially_translated": 0, "elements_unlocked": 0,
                                             "functional_entities_generated": 0, "mechanics_emitted": 0,
-                                            "behaviors_verified_in_game": 0})
+                                            "behaviors_verified_in_game": 0, "registration_sites": 0,
+                                            "registrations_resolved": 0, "registrations_selected": 0})
 
     def test_strict_archive_and_manifest(self):
         archive = self.root / "pack.mcpack"
@@ -122,11 +123,20 @@ system.beforeEvents.startup.subscribe(startup => {
         pack, = report["packs"]
         item, = pack["items"]
         pattern, = pack["patterns"]
-        selector, = pattern["selectors"]
-        self.assertEqual((pack["status"], pack["import_closure_complete"], item["status"]), ("partial", True, "partial"))
+        self.assertEqual((pack["status"], pack["import_closure_complete"], item["status"]), ("partial", True, "blocked"))
+        self.assertEqual(pattern["selectors"], [])
+        self.assertEqual(pack['registrations'][0]['status'], 'ambiguous')
+
+        self.put("scripts/orphan.js", "const inert = 'install';\n")
+        report = self.report()
+        pack, = report['packs']
+        item, = pack['items']
+        pattern, = pack['patterns']
+        selector, = pattern['selectors']
+        self.assertEqual((pack['status'], pack['graph']['status']), ('closed', 'closed'))
         self.assertEqual((selector["item"], selector["component"], selector["path"], selector["line"], selector["status"]),
                          ("demo:tonic", "demo:finish", "items/tonic.json", 7, "partial"))
-        self.assertEqual(set(selector["pending"]), {"unclassified-script-effects", "other-item-bindings", "external-tag-producer"})
+        self.assertEqual(set(selector["pending"]), {"other-item-bindings", "external-tag-producer"})
         self.assertEqual([b["status"] for b in item["bindings"]], ["blocked", "resolved", "blocked"])
         self.assertEqual((report["metrics"]["patterns_recognized"], report["metrics"]["mechanics_partially_translated"]), (1, 0))
 

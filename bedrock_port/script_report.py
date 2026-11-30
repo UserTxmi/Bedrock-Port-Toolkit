@@ -10,7 +10,7 @@ from .reader import InputError, read_addon, read_definition_json, read_json, saf
 from .script_analysis import analyze_pack_scripts
 from .script_bindings import diagnostic, index_definitions, _locations
 from .script_graph import DeclarativeAsset, EffectScope, ScriptModule, analyze_script_graph
-from .script_linkage import import_linkages, registration_attempts
+from .script_linkage import ScriptLinkages, registration_attempts, registration_evidence
 from .script_patterns import recognize_script
 
 
@@ -95,43 +95,28 @@ def _from_span(code, path, remediation, span=None, **details):
                       column=span["column"] if span else None, **details)
 
 
-def _only_imports(script):
-    """Prove no local behavior only for empty or exact side-effect import modules."""
-    tokens = script.scan.tokens
-    i = 0
-    for edge in script.modules:
-        if (edge.kind != "import" or edge.status != "resolved" or i + 1 >= len(tokens)
-                or tokens[i].text != "import" or tokens[i + 1].span != edge.span):
-            return False
-        i += 2
-        if i < len(tokens):
-            if tokens[i].text == ";":
-                i += 1
-            elif tokens[i].span.line == edge.span.line:
-                return False
-    return script.scan.complete and i == len(tokens)
-
-
 def _inventory(pack, entries, declarations, assets):
     scripts, modules, patterns = [], [], []
     graph_input = analyze_pack_scripts(pack.files, (entry for entry in entries if entry is not None))
     diagnostics = [_from_span(d.code, d.path, d.message, asdict(d.span) if d.span else None)
                    for d in graph_input.diagnostics]
     visited = {script.path for script in graph_input.scripts}
+    linkages = ScriptLinkages(graph_input.scripts)
     loading_blocked = None in entries or bool(graph_input.diagnostics)
     closure_complete = bool(visited) and None not in entries and not graph_input.diagnostics
     for script in graph_input.scripts:
         path = script.path
         imports, specifiers, blockers = [], [], []
-        for edge, linkage in zip(script.modules, import_linkages(script), strict=True):
-            record = dict(asdict(edge), linkage=linkage)
-            if linkage.startswith("unsupported-"):
+        for edge, record in zip(script.modules, linkages.imports(script), strict=True):
+            linkage = record["linkage"]
+            if linkage not in {"dynamic", "side-effect", "resolved-symbols", "platform-declaration", "unverified"}:
                 loading_blocked = True
                 closure_complete = False
                 blockers.append(linkage)
-                diagnostics.append(_from_span(linkage, path,
-                                              "Use an exact side-effect JavaScript import without attributes, or validate the linkage manually.",
-                                              record["span"], specifier=edge.specifier, target=edge.target))
+                if linkage != "unsupported-module":  # The scan already reports this malformed edge.
+                    diagnostics.append(_from_span(linkage, path,
+                                                  "Verify the exact in-pack export and its transitive module evaluation, without import attributes.",
+                                                  record["span"], specifier=edge.specifier, target=edge.target))
             if edge.status == "bedrock":
                 record["declared_version"] = declarations.get(edge.specifier)
                 if record["declared_version"] is None:
@@ -144,7 +129,8 @@ def _inventory(pack, entries, declarations, assets):
             if not (record["status"] == "bedrock" or edge.status == "resolved" and edge.target in visited):
                 closure_complete = False
                 blockers.append(record["status"] if edge.target is None else "unvisited-target")
-            if record["status"] in {"missing", "unsafe", "undeclared", "external", "unsupported", "dynamic"}:
+            if (record["status"] in {"missing", "unsafe", "undeclared", "external", "unsupported", "dynamic"}
+                    or edge.target is not None and edge.target not in visited):
                 loading_blocked = True
             if edge.target and any(char in edge.target for char in "%#"):
                 loading_blocked = True
@@ -152,8 +138,17 @@ def _inventory(pack, entries, declarations, assets):
             imports.append(record)
         diagnostics.extend(_from_span(d.code, path, d.message, asdict(d.span) if d.span else None)
                            for d in script.diagnostics)
-        neutral = _only_imports(script)
+        neutral = linkages.symbols.locally_neutral(path)
         match = recognize_script(path, pack.files[path]) if not neutral else {"closed": True, "patterns": [], "diagnostics": []}
+        declaration_error = linkages.symbols.declaration_error(path)
+        if declaration_error and declaration_error.code != "unsupported-import-attributes" and not match["closed"]:
+            code = declaration_error.code
+            diagnostics.append(_from_span(code, path, "Use a supported ES module declaration or review the source manually.",
+                                          asdict(declaration_error.span), message=declaration_error.message))
+            if code in {"invalid-module-binding", "duplicate-module-binding", "duplicate-module-export", "unresolved-local-export"}:
+                loading_blocked = True
+                closure_complete = False
+                blockers.append(code)
         for pending in match["diagnostics"]:
             diagnostics.append(_from_span(pending["code"], path, _MANUAL, pending.get("span"), message=pending["message"]))
         recognized = match["patterns"] if script.scan.complete and declarations.get(_SERVER) else []
@@ -167,7 +162,11 @@ def _inventory(pack, entries, declarations, assets):
             elif attempt["component"] is None:
                 diagnostics.append(_from_span("unresolved-registration-id", path,
                                               "Resolve the registration target and component ID before generation.", attempt["span"]))
-        if script.diagnostics or not script.scan.complete or not match["closed"]:
+        # Side-effect imports are checked above and modeled as separate graph
+        # edges; the local recognizer alone cannot prove those dependencies.
+        local_closed = match["closed"] or (recognized and match["diagnostics"] and
+                                           all(row["code"] == "unresolved-import" for row in match["diagnostics"]))
+        if script.diagnostics or not script.scan.complete or not local_closed:
             blockers.append("unproven-module")
         if not script.scan.complete:
             closure_complete = False
@@ -177,6 +176,7 @@ def _inventory(pack, entries, declarations, assets):
         modules.append(ScriptModule(path, tuple(specifiers), scope, tuple(dict.fromkeys(blockers))))
         calls, events = _api_rows(script, declarations.get(_SERVER))
         scripts.append(dict(path=path, imports=imports, calls=calls, registration_attempts=attempts,
+                            symbol_exports=linkages.symbols.exports(path), symbol_analysis=linkages.symbols.module_evidence(path),
                             member_accesses=[asdict(x) for x in script.member_accesses], events=events,
                             references=[asdict(x) for x in script.references], complete=script.scan.complete,
                             status="partial" if recognized and blockers else "recognized" if recognized else
@@ -189,7 +189,9 @@ def _inventory(pack, entries, declarations, assets):
             edge = next((edge for edge in by_path.get(path, {}).get("imports", ())
                          if row["detail"] in {edge["specifier"], edge["target"]}), None)
             row.update(_from_span(row["code"], path or "manifest.json", _MANUAL, edge["span"] if edge else None))
-        if any(row["code"] == "import_cycle" for row in graph["diagnostics"]):
+        if any(row["code"] in {"import_cycle", "invalid_entry", "invalid_module_path", "invalid_import",
+                               "missing_module", "module_case_mismatch", "ambiguous_module"}
+               for row in graph["diagnostics"]):
             loading_blocked = True
     return scripts, patterns, graph, closure_complete, loading_blocked, diagnostics
 
@@ -249,6 +251,7 @@ def analyze_script_packs(packs):
     Output emitters must validate item semantics, target API compatibility and
     output ownership separately; this report never overrides conversion gates.
     """
+    packs = tuple(packs)
     closures, pack_issues = _dependencies(packs)
     by_id = {pack.uuid: pack for pack in packs}
     records = {}
@@ -281,13 +284,16 @@ def analyze_script_packs(packs):
                                   dependencies=sorted(closures[pack.uuid] - {pack.uuid}), module_dependencies=declarations,
                                   entries=entries, scripts=scripts, graph=graph, import_closure_complete=closure_complete,
                                   loading_blocked=loading_blocked, status=status, independence_proven=False, unreached_scripts=unreached,
-                                  patterns=patterns, items=[a for a in assets if a["kind"] == "items"],
+                                  registrations=[], patterns=patterns, items=[a for a in assets if a["kind"] == "items"],
                                   other_content=[a for a in assets if a["kind"] != "items"],
                                   diagnostics=diagnostics + script_diagnostics + asset_diagnostics)
+    for record, path, row in registration_evidence(records, packs):
+        record["diagnostics"].append(_from_span(row["code"], path, _MANUAL, row["span"], message=row["message"]))
     _limit_geometry_proofs(records, companions, pack_issues)
     _resolve_bindings(records, definitions, closures)
     records = list(records.values())
     scripts = [row for pack in records for row in pack["scripts"]]
+    registrations = [row for pack in records for row in pack["registrations"]]
     return dict(packs=records, pending_v0_7_x=["unknown and indirect JavaScript effects", "tag production and persistent state",
                                               "arbitrary callbacks, dynamic imports and cross-pack scripts",
                                               "block, entity and other item mechanics"],
@@ -296,12 +302,16 @@ def analyze_script_packs(packs):
                              events_recognized=sum(row["confidence"] == "direct-pattern" for s in scripts for row in s["events"]),
                              functions_candidates=sum(row["confidence"] == "candidate" for s in scripts for row in s["calls"]),
                              events_candidates=sum(row["confidence"] == "candidate" for s in scripts for row in s["events"]),
+                             registration_sites=len(registrations),
+                             registrations_resolved=sum(row["status"] == "resolved" for row in registrations),
+                             registrations_selected=sum(bool(p["selectors"]) for pack in records for p in pack["patterns"]),
                              patterns_recognized=sum(len(pack["patterns"]) for pack in records), mechanics_fully_translated=0,
                              mechanics_partially_translated=0, elements_unlocked=0, functional_entities_generated=0,
                              mechanics_emitted=0, behaviors_verified_in_game=0))
 
 
 def _resolve_bindings(records, definitions, closures):
+    patterns = defaultdict(list)
     registrations = defaultdict(list)
     candidate_attempts = defaultdict(list)
     binding_uses = defaultdict(list)
@@ -313,8 +323,10 @@ def _resolve_bindings(records, definitions, closures):
                     candidate_attempts[attempt["component"]].append(dict(attempt, pack_uuid=uuid, path=script["path"]))
             for ref in script["references"]:
                 literal_refs[ref["value"]].append(dict(path=script["path"], span=ref["span"], confidence=ref["confidence"]))
+        for row in pack["registrations"]:
+            registrations[row["component_id"]].append(dict(row, pack_uuid=uuid))
         for pattern in pack["patterns"]:
-            registrations[pattern["component_id"]].append(pattern)
+            patterns[pattern["component_id"]].append(pattern)
         for asset in pack["items"] + pack["other_content"]:
             asset["independence_proven"] = False
             asset["status"] = "unknown"
@@ -325,23 +337,31 @@ def _resolve_bindings(records, definitions, closures):
                 binding_uses[binding["component"]].append((uuid, asset, binding, counts[binding["component"]]))
 
     for component, uses in binding_uses.items():
-        candidates = registrations.get(component, ())
+        candidates = patterns.get(component, ())
+        sites = registrations.get(component, ())
+        site = sites[0] if len(sites) == 1 else None
+        proven_pattern = candidates[0] if len(candidates) == 1 else None
+        exact_match = site and proven_pattern and all(site[key] == proven_pattern[key]
+                                                     for key in ("pack_uuid", "path", "component_id")) and (
+            site["span"] == proven_pattern["spans"]["registration"])
         for uuid, asset, binding, count in uses:
             pack = records[uuid]
             competing = candidate_attempts.get(component, ()) if component else ()
             opaque = candidate_attempts.get(None, ())
-            if len(candidates) > 1 or candidates and competing:
-                code = "ambiguous-registration"
-            elif candidates and opaque:
-                code = "unresolved-registration-id"
-            elif not candidates:
-                code = "unresolved-registration"
-            elif candidates[0]["pack_uuid"] not in closures[uuid]:
-                code = "registration-outside-dependencies"
-            elif candidates[0]["pack_uuid"] != uuid:
-                code = "cross-pack-binding"
-            elif any(records[linked]["loading_blocked"] for linked in closures[uuid]):
+            if candidates and any(records[linked]["loading_blocked"] for linked in closures[uuid]):
                 code = "incomplete-script-loading"
+            elif len(candidates) > 1 or len(sites) > 1 or candidates and competing and not exact_match:
+                code = "ambiguous-registration"
+            elif not exact_match:
+                code = "unresolved-registration"
+            elif site["status"] != "resolved":
+                code = ("ambiguous-registration" if competing else "unresolved-registration-id" if opaque else
+                        "unproven-registration-coverage" if site["status"] == "ambiguous" else
+                        "unresolved-registration")
+            elif site["pack_uuid"] not in closures[uuid]:
+                code = "registration-outside-dependencies"
+            elif site["pack_uuid"] != uuid:
+                code = "cross-pack-binding"
             elif asset["kind"] != "items" or binding["form"] != "direct" or not binding["valid"]:
                 code = "unsupported-binding-form"
             elif len(definitions["items", asset["id"]]) != 1 or count != 1:
@@ -349,8 +369,8 @@ def _resolve_bindings(records, definitions, closures):
             else:
                 code = None
             binding["status"] = "resolved" if code is None else "blocked"
-            binding["registration"] = (dict(pack_uuid=candidates[0]["pack_uuid"], path=candidates[0]["path"],
-                                            span=candidates[0]["spans"]["registration"]) if len(candidates) == 1 else None)
+            binding["registration"] = (dict(pack_uuid=site["pack_uuid"], path=site["path"], span=site["span"])
+                                       if exact_match else None)
             if code:
                 remediation = ("Resolve the manifest and static import errors before generating from this registration."
                                if code == "incomplete-script-loading" else
@@ -387,6 +407,7 @@ def _resolve_bindings(records, definitions, closures):
                     pending.append("external-tag-producer")
                 selectors.append(dict(item=asset["id"], component=component, path=asset["path"], line=binding["line"],
                                       column=binding["column"], pointer=binding["pointer"], pending=pending,
+                                      registration=binding["registration"],
                                       status="partial" if pending else "eligible"))
                 selected[asset["id"]].append(selectors[-1]["status"])
                 if pending:

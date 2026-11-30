@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+from bedrock_port.script_tokens import MAX_SOURCE_CHARS
 from tests.test_script_native import ITEM, COMPONENT, PACK_UUID, orchard_fixture
 
 
@@ -37,24 +38,27 @@ class ScriptLinkageTests(unittest.TestCase):
     def generate(self, output=None):
         return self.run_cli('generate-mechanic', self.root, output or self.output, '--item', ITEM, '--component', COMPONENT, '--partial')
 
-    def rejected(self):
+    def rejected(self, message=None):
+        message = message or f'no unambiguous supported binding of {COMPONENT} to {ITEM}'
         before = self.snapshot()
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch) / 'output'
             result = self.generate(output)
             self.assertEqual((result.returncode, result.stderr),
-                             (1, f'error: no unambiguous supported binding of {COMPONENT} to {ITEM}\n'))
+                             (1, f'error: {message}\n'))
             self.assertEqual(result.stdout, '')
             self.assertEqual(list(Path(scratch).iterdir()), [])
         self.assertEqual(self.snapshot(), before)
 
     def test_local_member_resolution_is_not_symbol_or_attribute_validation(self):
         (self.entry.parent / 'config.json').write_text('{}', encoding='utf-8')
+        (self.entry.parent / 'helper.js').write_text('export const present = 1;', encoding='utf-8')
         for source, path, linkage in [
-            ("import { setup } from './wafer.js';", 'scripts/wafer.js', 'unsupported-symbol-linkage'),
+            ("import { setup } from './helper.js';\nimport './wafer.js';", 'scripts/helper.js', 'missing-export'),
             ("import './wafer.js'\nwith { type: 'json' };", 'scripts/wafer.js', 'unsupported-import-attributes'),
             ("import './config.json' with { type: 'json' };\nimport './wafer.js';", None, 'unsupported-import-attributes'),
-            ("export * from './wafer.js';", 'scripts/wafer.js', 'unsupported-symbol-linkage'),
+            ("export * from './wafer.js';", 'scripts/wafer.js', 'unproven-symbol-evaluation'),
+            ("import type { setup } from './helper.js';\nimport './wafer.js';", None, 'unsupported-module'),
         ]:
             with self.subTest(source=source):
                 self.entry.write_text(source, encoding='utf-8')
@@ -67,7 +71,75 @@ class ScriptLinkageTests(unittest.TestCase):
                 self.assertTrue(row['remediation'])
                 self.assertFalse(pack['import_closure_complete'])
 
-    def test_unrecognized_registration_attempts_block_only_conflicting_or_unknown_ids(self):
+    def test_pure_named_import_does_not_replace_or_block_the_existing_mechanic(self):
+        (self.entry.parent / 'helper.js').write_text('export const n = 1;', encoding='utf-8')
+        self.entry.write_text("import { n as unused } from './helper.js';\nimport './wafer.js';", encoding='utf-8')
+        _, pack = self.analyze()
+        self.assertEqual([edge['linkage'] for edge in pack['scripts'][0]['imports']], ['resolved-symbols', 'side-effect'])
+        self.assertEqual((pack['import_closure_complete'], pack['loading_blocked']), (True, False))
+        self.assertEqual(len(pack['patterns']), 1)
+        result = self.generate()
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        project = json.loads(result.stdout)
+        self.assertEqual(result.stdout, json.dumps(project, indent=2, sort_keys=True) + '\n')
+        self.assertEqual(project['status'], 'partial')
+
+    def test_named_startup_aliases_select_the_exact_registration_across_transitive_imports(self):
+        main = self.entry.with_name('wafer.js')
+        source = main.read_text(encoding='utf-8').replace(
+            'system.beforeEvents.startup.subscribe(ev => {',
+            "const component = 'orchard_lab:finish';\nfunction start(ev) {\n    const registry = ev.itemComponentRegistry;\n    const alias = registry;").replace(
+            "ev.itemComponentRegistry.registerCustomComponent('orchard_lab:finish',", 'alias.registerCustomComponent(component,')
+        source = "import './config.js';\n" + source.removesuffix('});\n') + '}\nsystem.beforeEvents.startup.subscribe(start);\n'
+        main.write_text(source, encoding='utf-8')
+        self.entry.write_text("import './bootstrap.js';", encoding='utf-8')
+        self.entry.with_name('bootstrap.js').write_text("import './wafer.js';", encoding='utf-8')
+        self.entry.with_name('config.js').write_text("const marker = 'inert';", encoding='utf-8')
+        report, pack = self.analyze()
+        registration, = pack['registrations']
+        pattern, = pack['patterns']
+        self.assertEqual((registration['path'], registration['component_id'], registration['status'], registration['span']),
+                         ('scripts/wafer.js', COMPONENT, 'resolved', pattern['spans']['registration']))
+        raw = main.read_bytes().decode('utf-8')
+        self.assertTrue(raw[registration['span']['start']:registration['span']['end']].startswith('alias.registerCustomComponent(component,'))
+        self.assertEqual(registration['provenance']['startup_function']['line'], 4)
+        self.assertEqual(tuple(report['metrics'][k] for k in ('registration_sites', 'registrations_resolved', 'registrations_selected')), (1, 1, 1))
+        self.assertEqual(pack['graph']['status'], 'closed')
+        result = self.generate()
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        native = json.loads(result.stdout)
+        self.assertEqual(result.stdout, json.dumps(native, indent=2, sort_keys=True) + '\n')
+        self.assertEqual(native['input']['binding']['registration'], pack['items'][0]['bindings'][0]['registration'])
+
+    def test_cross_pack_duplicate_and_conditional_competitors_use_distinct_site_identity(self):
+        other = orchard_fixture(self.root / 'Other')
+        manifest_path = other / 'manifest.json'
+        doc = json.loads(manifest_path.read_text(encoding='utf-8'))
+        doc['header']['uuid'] = '00000000-0000-4000-8000-000000000077'
+        for i, module in enumerate(doc['modules'], 1):
+            module['uuid'] = f'00000000-0000-4000-8000-00000000008{i}'
+        manifest_path.write_text(json.dumps(doc), encoding='utf-8')
+        item_path = other / 'items/wafer.json'
+        doc = json.loads(item_path.read_text(encoding='utf-8'))
+        doc['minecraft:item']['description']['identifier'] = 'other:wafer'
+        item_path.write_text(json.dumps(doc), encoding='utf-8')
+        script = other / 'scripts/wafer.js'
+        orig = script.read_text(encoding='utf-8')
+        for phase, source, status, error in (
+            ('duplicate', orig, 'duplicate', f'expected exactly one recognized registration for {COMPONENT}'),
+            ('conditional', orig.replace('    ev.itemComponentRegistry', '    if (true) {\n    ev.itemComponentRegistry')
+             .replace('    });\n});', '    });\n    }\n});'), 'ambiguous', None),
+        ):
+            with self.subTest(phase=phase):
+                script.write_text(source, encoding='utf-8')
+                self.rejected(error)
+                report, pack = self.analyze()
+                registration, = pack['registrations']
+                self.assertEqual((registration['path'], registration['status']), ('scripts/wafer.js', status))
+                self.assertEqual(tuple(report['metrics'][k] for k in ('registration_sites', 'registrations_resolved', 'registrations_selected')), (2, 0, 0))
+                self.assertEqual(pack['patterns'][0]['selectors'], [])
+
+    def test_unrecognized_registration_attempts_are_inventory_not_selection_proof(self):
         self.entry.write_text("import './wafer.js';\nimport './extra.js';\n", encoding='utf-8')
         extra = self.entry.with_name('extra.js')
         template = "import { system } from '@minecraft/server';\nsystem.beforeEvents.startup.subscribe(e => { %s; });\n"
@@ -90,17 +162,37 @@ class ScriptLinkageTests(unittest.TestCase):
                 attempt, = source['registration_attempts']
                 self.assertEqual((attempt['component'], attempt['confidence'], attempt['span']['line']), (expected, 'candidate', 2))
         extra.write_text(template % "e.itemComponentRegistry.registerCustomComponent('orchard_lab:different', unknown)", encoding='utf-8')
-        _, pack = self.analyze()
-        self.assertEqual(pack['patterns'][0]['selectors'][0]['status'], 'partial')
+        self.rejected()
+        report, pack = self.analyze()
+        self.assertEqual(pack['patterns'][0]['selectors'], [])
+        registration, = pack['registrations']
+        self.assertEqual(registration['status'], 'ambiguous')
+        self.assertEqual(tuple(report['metrics'][k] for k in ('registration_sites', 'registrations_resolved', 'registrations_selected')), (1, 0, 0))
+        self.assertIn('unproven-registration-coverage', {row['code'] for row in pack['diagnostics']})
+        sibling = next(row for row in pack['scripts'] if row['path'] == 'scripts/extra.js')
+        self.assertEqual(sibling['registration_coverage'], 'unknown')
+
+        source = self.entry.with_name('wafer.js').read_text(encoding='utf-8')
+        extra.write_text(source.replace(COMPONENT, 'orchard_lab:different'), encoding='utf-8')
+        item_path = self.input / 'items/wafer.json'
+        doc = json.loads(item_path.read_text(encoding='utf-8'))
+        doc['minecraft:item']['components']['orchard_lab:different'] = {}
+        item_path.write_text(json.dumps(doc), encoding='utf-8')
+        report, pack = self.analyze()
+        self.assertEqual(tuple(report['metrics'][k] for k in ('registration_sites', 'registrations_resolved', 'registrations_selected')), (2, 2, 2))
+        selected = next(p for p in pack['patterns'] if p['component_id'] == COMPONENT)['selectors'][0]
+        self.assertEqual((selected['status'], selected['pending']), ('partial', ['other-item-bindings', 'external-tag-producer']))
+        before = self.snapshot()
         result = self.generate()
         self.assertEqual((result.returncode, result.stderr), (0, ''))
         project = json.loads(result.stdout)
         self.assertEqual(result.stdout, json.dumps(project, indent=2, sort_keys=True) + '\n')
-        self.assertEqual(project['status'], 'partial')
+        self.assertEqual((project['status'], project['metrics']['elements_unlocked']), ('partial', 0))
+        self.assertEqual({p: data for p, data in self.snapshot().items() if not p.is_relative_to(self.output)}, before)
 
     def test_unscanned_reachable_registration_cannot_certify_selection(self):
         self.entry.write_text("import './wafer.js';\nimport './large.js';\n", encoding='utf-8')
-        (self.entry.parent / 'large.js').write_bytes(b' ' * (256 * 1024 + 1))
+        (self.entry.parent / 'large.js').write_bytes(b' ' * (MAX_SOURCE_CHARS + 1))
         self.rejected()
         _, pack = self.analyze()
         self.assertEqual(pack['patterns'][0]['generation_status'], 'blocked')

@@ -155,15 +155,20 @@ class NativeMechanicTests(unittest.TestCase):
         self.assertEqual(self.snapshot(self.input), original)
         self.assertEqual(self.snapshot(changed), changed_original)
 
-    def test_open_graph_requires_explicit_synthetic_carrier(self):
+    def test_unproven_reachable_callback_blocks_both_generation_modes(self):
         self.input = orchard_fixture(self.input.with_name('open'), partial=True)
+        for flags in ((), ('--partial',)):
+            self.rejected(f'no unambiguous supported binding of {COMPONENT} to {ITEM}', *flags)
+            self.assertFalse(self.output.parent.exists())
+
+    def test_proven_registration_with_external_tag_keeps_its_partial_carrier(self):
         self.rejected('mechanic is partial; generation requires --partial')
         self.assertFalse(self.output.parent.exists())
         report = self.generated('--partial')
         self.assertEqual(report['status'], 'partial')
         self.assertEqual(report['generated_item'], report['mod_id'] + ':partial_consumption_probe')
         self.assertEqual(report['original_item'], ITEM)
-        self.assertTrue(report['limitations'])
+        self.assertEqual(report['pending'], ['external-tag-producer'])
         java, = self.output.glob('src/generated/main/java/**/MechanicMod.java')
         self.assertIn('player.entityTags().contains("orchard_ready")', java.read_text())
         self.assertNotIn('"wafer"', java.read_text())
