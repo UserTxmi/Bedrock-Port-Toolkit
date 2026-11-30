@@ -1,0 +1,164 @@
+"""Public CLI regressions for evidence-scoped Bedrock line comments."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tests.fixtures import _bytes, _pack, _uuid, _zip
+
+
+_CLIP = "animation.synthetic.move"
+_BONE = 'joint // literal /* literal */ "quote" \\tail'
+_ANIMATION = {"format_version": "1.8.0", "animations": {_CLIP: {"bones": {_BONE: {"rotation": [0, 0, 1]}}}}}
+
+
+class DefinitionCommentsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.source = self.root / "pack.mcaddon"
+        self.output = self.root / "clips"
+        self.behavior, self.resources = _pack("test", "Synthetic", 100, extra=False)
+
+    def write_pack(self):
+        _zip({f"BP/{path}": raw for path, raw in self.behavior.items()}
+             | {f"RP/{path}": raw for path, raw in self.resources.items()}, self.source)
+
+    def run_cli(self, command, *args):
+        before = self.source.read_bytes()
+        result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", command, str(self.source),
+                                 *map(str, args)], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(self.source.read_bytes(), before)
+        return result
+
+    def report(self, command, *args):
+        result = self.run_cli(command, *args)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        doc = json.loads(result.stdout)
+        self.assertEqual(result.stdout, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        return doc
+
+    def test_inspect_line_comments_match_plain_pack(self):
+        item = "items/minerals/chip.json"
+        atlas = ["textures/item_texture.json", "textures/terrain_texture.json", "textures/flipbook_textures.json"]
+        self.resources[atlas[-1]] = []
+        self.behavior["animations/test.json"] = _ANIMATION
+        self.resources["animations/test.json"] = _ANIMATION
+        for pack in (self.behavior, self.resources):
+            pack["animation_controllers/test.json"] = {"animation_controllers": {"controller.animation.test": {}}}
+        self.behavior["entities/test.json"] = {"minecraft:entity": {"description": {"identifier": "test:mob"}}}
+        self.behavior["spawn_rules/test.json"] = {"minecraft:spawn_rules": {"description": {"identifier": "test:mob"}}}
+        loot = "loot_tables/blocks/tile.json"
+        self.behavior["blocks/tile.json"]["minecraft:block"]["components"]["minecraft:loot"] = loot
+        self.behavior[loot] = {"pools": [{"rolls": 1, "entries": [{"type": "item", "name": "test:chip"}]}]}
+        self.write_pack()
+        baseline = self.report("inspect")
+        rows = {row["source"]: row for row in baseline["entries"]}
+        self.assertEqual([rows[path]["status"] for path in (f"BP/{item}", "BP/blocks/tile.json")],
+                         ["planned", "planned"])
+
+        for pack, paths in ((self.behavior, [item, loot, "animations/test.json", "animation_controllers/test.json",
+                                              "entities/test.json", "spawn_rules/test.json"]),
+                            (self.resources, [*atlas, "animations/test.json", "animation_controllers/test.json"])):
+            for path in paths:
+                pack[path] = b"\xef\xbb\xbf// heading with /* text */\r\n" + _bytes(pack[path]) + b"// end"
+        self.write_pack()
+        self.assertEqual(self.report("inspect"), baseline)
+
+    def test_export_line_comments_keep_escaped_strings_and_original_hash(self):
+        path = "animations/test.json"
+        self.resources[path] = _ANIMATION
+        controller_path = "animation_controllers/test.json"
+        self.resources[controller_path] = {"animation_controllers": {"controller.animation.test": {}}}
+        self.write_pack()
+        baseline_dir = self.root / "plain"
+        baseline = self.report("export-animations", baseline_dir)
+        self.assertEqual((baseline["status"], len(baseline["selected"])), ("partial", 1))
+        self.assertEqual([row["reason"] for row in baseline["rejected"]], ["controller playback is unsupported"])
+
+        clip = b'// heading\r\n{ // near syntax\r' + _bytes(_ANIMATION)[1:] + b'// end'
+        controller = b"// heading\n" + _bytes(self.resources[controller_path])
+        self.resources.update({path: clip, controller_path: controller})
+        self.write_pack()
+        baseline["selected"][0]["source_sha256"] = sha256(clip).hexdigest()
+        baseline["rejected"][0]["source_sha256"] = sha256(controller).hexdigest()
+        self.assertEqual(self.report("export-animations", self.output), baseline)
+        self.assertEqual([p.name for p in self.output.iterdir()], [f"{_CLIP}.json"])
+        artifact = (self.output / f"{_CLIP}.json").read_bytes()
+        self.assertEqual(artifact, (baseline_dir / f"{_CLIP}.json").read_bytes())
+        self.assertEqual(list(json.loads(artifact)["data"]["bones"]), [_BONE])
+
+    def test_export_line_comments_do_not_relax_json_grammar(self):
+        # Python 3.11 and 3.13 report the trailing comma at different positions.
+        with self.assertRaises(json.JSONDecodeError) as trailing_error:
+            json.loads('     \n{"animations": {},        \n}')
+        cases = {
+            "block": (b"/* closed */{}", "Expecting value: line 1 column 1 (char 0)"),
+            "unterminated": (b"/* unclosed\n{}", "Expecting value: line 1 column 1 (char 0)"),
+            "duplicate": (b'// ok\n{"animations": {}, "animations": {}}', "duplicate JSON key: animations"),
+            "trailing": (b'// ok\n{"animations": {}, // note\n}', str(trailing_error.exception)),
+            "nonfinite": (b'// ok\n{"animations": NaN}', "invalid JSON constant: NaN"),
+            "split": (b'// ok\n{"animations": tr// no token joining\nue}',
+                      "Expecting value: line 2 column 16 (char 21)"),
+            "missing_comma": (b'// ok\n{"animations": {} // note\n"format_version": "1.8.0"}',
+                              "Expecting ',' delimiter: line 3 column 1 (char 32)"),
+        }
+        for name, (raw, _) in cases.items():
+            self.resources[f"animations/{name}.json"] = raw
+        self.write_pack()
+        rejected = [{"source": f"RP/animations/{name}.json", "pack_uuid": _uuid(102), "entry": "$", "id": None,
+                     "source_sha256": sha256(raw).hexdigest(), "reason": "invalid JSON: " + reason}
+                    for name, (raw, reason) in sorted(cases.items())]
+        self.assertEqual(self.report("export-animations", self.output), {
+            "mode": "animations_only", "status": "no_artifacts", "whole_addon": "not_converted",
+            "parity": "not_verified", "selected": [], "rejected": rejected, "requested": [], "unmatched": [],
+        })
+        self.assertFalse(self.output.exists())
+        inspected = self.report("inspect")
+        rows = {row["source"]: row for row in inspected["entries"]}
+        self.assertEqual([(rows[row["source"]]["id"], rows[row["source"]]["status"],
+                           rows[row["source"]]["reason"]) for row in rejected],
+                         [(None, "unsupported", row["reason"]) for row in rejected])
+        self.assertEqual(inspected["compatibility_totals"]["unsupported"], len(cases))
+
+    def test_inspect_keeps_scope_and_manifests_strict(self):
+        raw = b"// not enabled\n{}"
+        for pack, paths in ((self.behavior, ["features/test.json", "animations_wrong/test.json", "blocks/other.json"]),
+                            (self.resources, ["entities/test.json", "models/entity/test.json", "unknown/test.json"])):
+            pack.update(dict.fromkeys(paths, raw))
+        self.write_pack()
+        report = self.report("inspect")
+        rows = {row["source"]: row for row in report["entries"]}
+        for source in ("BP/features/test.json", "BP/animations_wrong/test.json", "BP/blocks/other.json",
+                       "RP/entities/test.json", "RP/models/entity/test.json", "RP/unknown/test.json"):
+            self.assertEqual((rows[source]["id"], rows[source]["status"], rows[source]["reason"]),
+                             (None, "unsupported", "invalid JSON: Expecting value: line 1 column 1 (char 0)"))
+        self.assertEqual(report["compatibility_totals"]["unsupported"], 6)
+
+        self.behavior["manifest.json"] = b"// not enabled\n" + _bytes(self.behavior["manifest.json"])
+        self.write_pack()
+        for command, args in (("inspect", ()), ("export-animations", (self.output,))):
+            result = self.run_cli(command, *args)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (1, "", "error: BP: invalid JSON: Expecting value: line 1 column 1 (char 0)\n"))
+        self.assertFalse(self.output.exists())
+
+    def test_convert_keeps_ownership_manifest_strict(self):
+        self.write_pack()
+        project = self.root / "project"
+        self.report("convert", project)
+        ledger = project / ".bedrock-port-generated.json"
+        ledger.write_bytes(b"// must stay strict\n" + ledger.read_bytes())
+
+        def snapshot():
+            return {path.relative_to(project): path.read_bytes() for path in project.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        result = self.run_cli("convert", project)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "error: invalid generated ownership manifest\n"))
+        self.assertEqual(snapshot(), before)

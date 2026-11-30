@@ -10,8 +10,8 @@ from . import eligibility
 from .block_rules import BlockPlan, plan_block
 from .custom_biomes import CustomBiomePlan
 from .equipment import EquipmentPlan, plan_equipment
-from .reader import InputError, Pack, read_addon, read_json, safe_path
-from .recipe_loot import convert_block_loot, convert_recipe
+from .reader import InputError, Pack, read_addon, read_definition_json, read_json, safe_path
+from .recipe_loot import convert_block_loot, convert_recipe, valid_definition_version
 from .structure_plan import conflicting_structures, plan_structure, structure_data, structure_identifier
 from .vanilla_items import resolve_vanilla_item
 from .world_features import FeatureTranslation
@@ -20,7 +20,6 @@ from .world_rules import FeatureRulePlan
 
 
 _ID = re.compile(r"[a-z0-9_][a-z0-9_.-]*:[a-z0-9_][a-z0-9_.-]*")
-_FORMAT = re.compile(r"1\.[0-9]+\.[0-9]+")
 _LOCALE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
 _TYPES = {"items": ("item",), "blocks": ("block",),
           "recipes": ("recipe_shaped", "recipe_shapeless", "recipe_furnace")}
@@ -177,7 +176,7 @@ class _Definition:
     reason: str | None = None
     document: dict | None = None
     body: dict | None = None
-    menu_category: str | None = None
+    menu_category: dict = field(default_factory=dict)
     native_shape: bool = False
 
     @property
@@ -222,7 +221,7 @@ def _definitions(pack):
         try:
             if not path.endswith(".json") or (pack.kind == "data" and folder == "loot_tables"):
                 raise InputError(f"unsupported {pack.kind} content: {folder}")
-            document = read_json(raw)
+            document = read_definition_json(pack, path)
             _require(isinstance(document, dict), "definition must be an object")
             keys = sorted(key for key in document if key.startswith("minecraft:"))
             _require(len(keys) == 1, "expected exactly one minecraft definition type")
@@ -244,7 +243,7 @@ def _definitions(pack):
                 envelope.add("use_beta_features")
             _fields(document, envelope, "definition fields")
             version = document.get("format_version")
-            _require(isinstance(version, str) and _FORMAT.fullmatch(version), "unsupported definition format_version")
+            _require(valid_definition_version(key, version), "unsupported definition format_version")
             _require(isinstance(body, dict), "definition body must be an object")
             fields = {"identifier"}
             if definition.kind in {"item", "block"}:
@@ -255,11 +254,16 @@ def _definitions(pack):
             _require(definition.id is not None and not definition.id.startswith("minecraft:"),
                      "expected a custom namespaced identifier")
             if "menu_category" in description:
-                menu = _fields(description["menu_category"], {"category"}, "menu category fields")
-                category = menu.get("category")
-                _require(category in ("construction", "nature", "equipment", "items", "none"),
+                menu = _fields(description["menu_category"], {"category", "group", "is_hidden_in_commands"},
+                               "menu category fields")
+                _require(menu.get("category") in ("construction", "nature", "equipment", "items", "none"),
                          "unsupported menu category")
-                definition.menu_category = category
+                if "group" in menu:
+                    _require(isinstance(menu["group"], str), "menu category group must be a string")
+                if "is_hidden_in_commands" in menu:
+                    _require(isinstance(menu["is_hidden_in_commands"], bool),
+                             "menu category is_hidden_in_commands must be a boolean")
+                definition.menu_category = menu
             definition.document, definition.body = document, body
         except InputError as exc:
             definition.reason = str(exc)
@@ -318,11 +322,12 @@ class _Resources:
         # A shared atlas/locale/PNG is parsed once regardless of how many entities use it.
         self.parsed = {}
 
-    def read(self, pack, path, parse):
+    def read(self, pack, path, parse=None):
         key = pack.uuid, path
         if key not in self.parsed:
             try:
-                self.parsed[key] = parse(pack.files[path])
+                self.parsed[key] = (read_definition_json(pack, path) if parse is None
+                                    else parse(pack.files[path]))
             except InputError as exc:
                 self.parsed[key] = exc
         result = self.parsed[key]
@@ -336,7 +341,7 @@ class _Resources:
         candidates = []
         for pack in packs:
             if atlas_path in pack.files:
-                doc = self.read(pack, atlas_path, read_json)
+                doc = self.read(pack, atlas_path)
                 _require(isinstance(doc, dict) and isinstance(doc.get("texture_data"), dict)
                          and doc.get("texture_name") == ("atlas.items" if kind == "item" else "atlas.terrain"),
                          f"invalid texture atlas: {atlas_path}")
@@ -351,7 +356,7 @@ class _Resources:
             path += ".png"
         _require(path in pack.files, f"missing texture: {path}")
         if "textures/flipbook_textures.json" in pack.files:
-            flipbooks = self.read(pack, "textures/flipbook_textures.json", read_json)
+            flipbooks = self.read(pack, "textures/flipbook_textures.json")
             _require(isinstance(flipbooks, list) and all(isinstance(row, dict) for row in flipbooks),
                      "invalid flipbook texture definitions")
             _require(not any(row.get("atlas_tile") == key for row in flipbooks), f"animated texture: {key}")
@@ -402,7 +407,9 @@ def _entity(definition, packs, resources):
         fields.add("permutations")
     _fields(body, fields, f"{kind} fields")
     components = body.get("components")
-    data = {"menu_category": definition.menu_category}
+    menu = definition.menu_category
+    extra_menu = menu.keys() - {"category"}
+    data = {"menu_category": menu.get("category"), **{f"menu_{key}": menu[key] for key in sorted(extra_menu)}}
     limitations = []
     equipment = block_plan = textures = None
     if kind == "item":
@@ -449,7 +456,7 @@ def _entity(definition, packs, resources):
         path, texture = resources.texture(packs, kind, texture_key)
     data.update(texture=path, names=resources.names(packs, kind, definition.id))
     return definition.entry(data=data, texture_bytes=texture, equipment=equipment, block_plan=block_plan,
-                            textures=textures, manual=bool(limitations), limitations=tuple(limitations))
+                            textures=textures, manual=bool(limitations or extra_menu), limitations=tuple(limitations))
 
 
 def _recipe(definition, entities, allowed):
@@ -543,7 +550,7 @@ def _resolve_loot(definitions, entries, entities, visible, resources):
             tables.update((pack.uuid, path) for pack in candidates)
             _require(len(candidates) <= 1, f"ambiguous loot table: {path}")
             if candidates:
-                return resources.read(candidates[0], path, read_json)
+                return resources.read(candidates[0], path)
             return None
 
         try:

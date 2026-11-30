@@ -10,6 +10,8 @@ from uuid import UUID
 import zipfile
 import zlib
 
+from .json_comments import mask_line_comments
+
 
 class InputError(ValueError):
     """Invalid or unsupported input data."""
@@ -34,6 +36,32 @@ def safe_path(path):
 
 
 def read_json(raw):
+    """Decode strict JSON, including pack manifests and toolkit-owned data."""
+    return _read_json(raw, line_comments=False)
+
+
+# Evidence: https://github.com/Mojang/bedrock-samples/tree/v1.26.60.5
+# RP player animations/controllers and texture atlases; BP armadillo entity/spawn
+# rules, enchanted apple item, and abandoned camp barrel loot contain line comments.
+# Learn's Behavior Pack Animations and Animation Controllers documents shared syntax.
+# No block-comment or other path family is enabled without specific evidence.
+_ANIMATION_FOLDERS = {"animations", "animation_controllers"}
+_DATA_COMMENT_FOLDERS = _ANIMATION_FOLDERS | {"entities", "items", "loot_tables", "spawn_rules"}
+_RESOURCE_COMMENT_FILES = {"textures/item_texture.json", "textures/terrain_texture.json",
+                           "textures/flipbook_textures.json"}
+
+
+def read_definition_json(pack, path):
+    """Decode a pack member, allowing only evidenced Bedrock comment syntax."""
+    folder, sep, _ = path.lower().partition("/")
+    line_comments = bool(sep and path.lower().endswith(".json") and (
+        (pack.kind == "data" and folder in _DATA_COMMENT_FOLDERS)
+        or (pack.kind == "resources" and (folder in _ANIMATION_FOLDERS or path in _RESOURCE_COMMENT_FILES))
+    ))
+    return _read_json(pack.files[path], line_comments=line_comments)
+
+
+def _read_json(raw, *, line_comments):
     def pairs(items):
         result = {}
         for key, value in items:
@@ -46,7 +74,10 @@ def read_json(raw):
         raise InputError(f"invalid JSON constant: {value}")
 
     try:
-        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs, parse_constant=constant)
+        text = raw.decode("utf-8-sig")
+        if line_comments:
+            text = mask_line_comments(text)
+        return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
     except (ValueError, RecursionError) as exc:
         raise InputError(f"invalid JSON: {exc}") from exc
 

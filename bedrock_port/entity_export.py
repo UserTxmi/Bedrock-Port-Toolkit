@@ -9,7 +9,7 @@ from .animation import parse_animations, sample_pose
 from .geometry import parse_geometry
 from .partial_export import _new_output
 from .planner import _source
-from .reader import InputError, read_addon, read_json, safe_path
+from .reader import InputError, read_addon, read_definition_json, safe_path
 
 
 _MAX_CANDIDATES = 4096
@@ -132,7 +132,7 @@ def _candidates(packs, *, models):
             provenance = {"source": _source(pack, path), "pack_uuid": pack.uuid,
                           "source_sha256": sha256(raw).hexdigest()}
             try:
-                doc = read_json(raw)
+                doc = read_definition_json(pack, path)
             except InputError as exc:
                 entries = [("$", None, None, str(exc))]
             else:

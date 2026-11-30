@@ -6,7 +6,7 @@ from . import animation, entity_java, geometry
 from .generator import _BUILD, _SETTINGS, _json
 from .ownership import GENERATED, PREVIEW_MARKER, _LEDGER, _stat, reject_preview_output
 from .planner import _png
-from .reader import InputError, read_addon, read_json, safe_path
+from .reader import InputError, read_addon, read_definition_json, safe_path
 
 _MOD = "bedrock_port_generated"
 _JAVA = "bedrockport.entitypreview"
@@ -46,11 +46,11 @@ def _definition(packs, key, *, model):
     field = "minecraft:geometry" if model else "animations"
     matches = []
     for pack in packs:
-        for path, raw in sorted(pack.files.items()):
+        for path in sorted(pack.files):
             if not (path.lower().startswith(folder) and path.lower().endswith(".json")):
                 continue
             try:
-                document = read_json(raw)
+                document = read_definition_json(pack, path)
             except InputError as exc:
                 raise InputError(f"{pack.source}:{path}: {exc}") from exc
             if not isinstance(document, dict):

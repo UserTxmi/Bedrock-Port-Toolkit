@@ -57,6 +57,13 @@ def _count(value, limit, label):
     return value
 
 
+def valid_definition_version(kind: str, version: object) -> bool:
+    return isinstance(version, str) and (
+        _FORMAT.fullmatch(version) is not None
+        or (version == "1.12" and kind in {"minecraft:recipe_shaped", _SHAPELESS})
+    )
+
+
 def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, dict]:
     """Return (recipe ID, Java recipe JSON) for shapeless crafting or regular smelting.
 
@@ -70,7 +77,7 @@ def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, d
     kind, = kinds
     _fields(document, {"format_version", kind}, "recipe definition")
     version = document.get("format_version")
-    _require(isinstance(version, str) and _FORMAT.fullmatch(version), "unsupported recipe format_version")
+    _require(valid_definition_version(kind, version), "unsupported recipe format_version")
     fields = {"ingredients", "result"} if kind == _SHAPELESS else {"input", "output"}
     body = _fields(document[kind], fields | {"description", "tags"}, "recipe")
     description = _fields(body.get("description"), {"identifier"}, "recipe description")
