@@ -15,7 +15,10 @@ from .reader import InputError
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect or convert a local Minecraft Bedrock add-on.")
     commands = parser.add_subparsers(dest="command", required=True)
-    inspect = commands.add_parser("inspect", help="inventory supported and unsupported content")
+    inspect = commands.add_parser(
+        "inspect", help="inventory supported and unsupported content",
+        usage="%(prog)s [-h] [--rotation {0,90,180,270}] input [--summary]",
+    )
     inspect.add_argument("input", help="directory or ZIP-based Bedrock archive")
     inspect.add_argument("--summary", action="store_true",
                          help="show a concise compatibility summary (default: full JSON report)")
@@ -62,7 +65,10 @@ def main(argv=None):
             else:
                 report = plan.report()
                 if summarize:
-                    print(render_summary(report, perf_counter() - started))
+                    summary = render_summary(report, perf_counter() - started)
+                    if encoding := sys.stdout.encoding:
+                        summary = summary.encode(encoding, errors="backslashreplace").decode(encoding)
+                    print(summary)
                     return 0
     except (InputError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

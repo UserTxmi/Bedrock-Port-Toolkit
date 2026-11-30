@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,12 +15,13 @@ class InspectSummaryTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
 
-    def cli(self, *args):
+    def cli(self, *args, encoding="utf-8"):
         return subprocess.run([sys.executable, "-B", "-m", "bedrock_port", *map(str, args)],
-                              text=True, encoding="utf-8", capture_output=True)
+                              text=True, encoding=encoding, capture_output=True,
+                              env={**os.environ, "PYTHONIOENCODING": encoding})
 
-    def summary(self, source):
-        result = self.cli("inspect", source, "--summary")
+    def summary(self, source, *, encoding="utf-8"):
+        result = self.cli("inspect", source, "--summary", encoding=encoding)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         body, duration = result.stdout.rstrip("\n").rsplit("\n", 1)
         self.assertRegex(duration, r"^Analysis duration: [0-9]+\.[0-9]{3} s$")
@@ -143,9 +145,29 @@ Top reported reasons:
         self.assertEqual(list(source.iterdir()), [sentinel])
         self.assertEqual(sentinel.read_bytes(), b"Unchanged")
 
+    def test_summary_escapes_only_characters_stdout_cannot_encode(self):
+        _, resources = _pack("unicode", "Café Ω", 800, extra=False)
+        source = self.root / "unicode.mcpack"
+        _zip({"manifest.json": resources["manifest.json"]}, source)
+        before = source.read_bytes()
+
+        unicode_summary = self.summary(source)
+        self.assertIn("\n  Café Ω resources v1.0.0 (resources)\n", unicode_summary)
+        self.assertEqual(self.summary(source, encoding="cp1252"), unicode_summary.replace("Ω", r"\u03a9"))
+
+        default = self.cli("inspect", source)
+        legacy_encoding = self.cli("inspect", source, encoding="cp1252")
+        self.assertEqual((default.returncode, default.stderr), (0, ""))
+        self.assertEqual((legacy_encoding.returncode, legacy_encoding.stdout, legacy_encoding.stderr),
+                         (0, default.stdout, ""))
+        self.assertIn(r'Caf\u00e9 \u03a9 resources', default.stdout)
+        self.assertEqual(source.read_bytes(), before)
+
     def test_inspect_help_describes_summary_and_default(self):
         result = self.cli("inspect", "--help")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
+        usage = result.stdout.split("\n\n", 1)[0]
+        self.assertIn("inspect [-h] [--rotation {0,90,180,270}] input [--summary]", " ".join(usage.split()))
         self.assertIn("--summary show a concise compatibility summary (default: full JSON report)",
                       " ".join(result.stdout.split()))
 
