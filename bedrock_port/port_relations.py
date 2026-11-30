@@ -1,0 +1,234 @@
+"""Project explicit source references onto inventory nodes, not text matches."""
+from collections import defaultdict
+
+from .planner import _identifier
+from .reader import InputError, safe_path
+from .template_placement import TEMPLATE_KIND
+from .world_composition import composition_dependencies
+from .world_features import _block_id, _resource_id
+from .world_plan import _selector_leaves
+
+
+_MAX_RELATIONS = 200_000
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def arr(value):
+    return value if isinstance(value, list) else ()
+
+
+def authored_id(value, *, bare=False, validate=_identifier):
+    if bare and isinstance(value, str) and ":" not in value:
+        value = f"minecraft:{value}"
+    return value if validate(value) else None
+
+
+def texture_path(value):
+    if not isinstance(value, str) or not value.startswith("textures/"):
+        return None
+    try:
+        return safe_path(value if value.endswith(".png") else value + ".png")
+    except InputError:
+        return None
+
+
+class Relations:
+    def __init__(self, nodes, closures):
+        self.closures = closures
+        self.index = defaultdict(lambda: defaultdict(list))
+        for node in nodes:
+            family = node["kind"]
+            for field in ("id", "path"):
+                if field in node:
+                    self.index[family, field, node[field]][node["pack_uuid"]].append(node)
+        self.edges, self.requirements = [], []
+        self.resolutions = {}
+
+    def add(self, dependent, target, evidence, *, necessity="required", certainty="proven", phase="implementation"):
+        self.edges.append(dict(prerequisite=target["key"], dependent=dependent["key"], necessity=necessity,
+                               certainty=certainty, phase=phase, evidence=evidence))
+        self._budget()
+
+    def unresolved(self, dependent, target, families, resolution, evidence, *, necessity="required",
+                   certainty="proven", phase="implementation", pack_uuid=None):
+        row = dict(target=target, families=list(families), resolution=resolution, necessity=necessity,
+                   certainty=certainty, phase=phase, evidence=evidence)
+        if dependent is None:
+            row["pack_uuid"] = pack_uuid
+        else:
+            row["dependent"] = dependent["key"]
+            if (resolution in {"missing", "not_visible", "ambiguous", "unresolved"}
+                    and (necessity, certainty, phase) == ("required", "proven", "implementation")):
+                if dependent["status"] != "blocked":
+                    dependent.update(status="blocked", reason=f"Required source reference is {resolution}")
+        self.requirements.append(row)
+        self._budget()
+
+    def _budget(self):
+        if len(self.edges) + len(self.requirements) > _MAX_RELATIONS:
+            raise InputError(f"inventory exceeds {_MAX_RELATIONS} relationships")
+
+    def resolve(self, uuid, value, kinds, field="id", scope=None):
+        key = uuid, value, kinds, field, scope
+        if key not in self.resolutions:
+            allowed = self.closures[uuid] if scope is None else scope
+            seen, found, ambiguous = False, None, False
+            for kind in kinds:
+                packs = self.index.get((kind, field, value), {})
+                seen |= bool(packs)
+                # Scan the smaller side. Stop at the second visible declaration.
+                candidates = packs if len(packs) < len(allowed) else allowed
+                for candidate in candidates:
+                    if candidate not in allowed or not (rows := packs.get(candidate)):
+                        continue
+                    if found is not None or len(rows) != 1:
+                        ambiguous = True
+                        break
+                    found = rows[0]
+                if ambiguous:
+                    break
+            self.resolutions[key] = (None, "ambiguous") if ambiguous else (found, "resolved" if found else
+                                            "not_visible" if seen else "missing")
+        return self.resolutions[key]
+
+    def reference(self, node, value, kinds, field_at, *, field="id", scope=None, external=False,
+                  necessity="required", certainty="proven", phase="implementation"):
+        if value is None:
+            return
+        evidence = {"kind": "source_reference", "path": node["path"], "field": field_at, "value": value}
+        target, resolution = self.resolve(node["pack_uuid"], value, kinds, field, scope)
+        attrs = dict(necessity=necessity, certainty=certainty, phase=phase)
+        if target is not None:
+            self.add(node, target, evidence, **attrs)
+        else:
+            self.unresolved(node, value, kinds, "external" if external and resolution == "missing" else resolution,
+                            evidence, **attrs)
+
+
+def recipe_references(graph, node, kind, body):
+    if kind == "recipe_shaped":
+        pattern = arr(body.get("pattern"))
+        symbols = {char for row in pattern if isinstance(row, str) for char in row if char != " "}
+        refs = [(f"key.{key}", value) for key, value in sorted(obj(body.get("key")).items()) if key in symbols]
+        refs.append(("result", body.get("result")))
+    elif kind == "recipe_shapeless":
+        refs = [(f"ingredients[{i}]", value) for i, value in enumerate(arr(body.get("ingredients")))]
+        refs.append(("result", body.get("result")))
+        for i, value in enumerate(arr(body.get("unlock"))):
+            target = authored_id(obj(value).get("item"), bare=True)
+            graph.reference(node, target, ("item", "block"), f"unlock[{i}]", necessity="optional",
+                            phase="validation", external=bool(target and target.startswith("minecraft:")))
+    elif kind == "recipe_furnace":
+        refs = [(key, body.get(key)) for key in ("input", "output")]
+    else:
+        return
+    for field, value in refs:
+        if isinstance(value, dict) and "tag" in value and "item" not in value:
+            tag = value["tag"]
+            if isinstance(tag, str):
+                graph.reference(node, tag, ("item_tag",), field + ".tag", external=True)
+            continue
+        target = authored_id(obj(value).get("item") if isinstance(value, dict) else value,
+                             bare=kind != "recipe_shaped")
+        graph.reference(node, target, ("item", "block"), field,
+                        external=bool(target and target.startswith("minecraft:")))
+
+
+def loot_references(graph, node, document, owners):
+    # Do not make a self-drop a Java registry construction cycle.
+    for i, pool in enumerate(arr(document.get("pools"))):
+        for j, entry in enumerate(arr(obj(pool).get("entries"))):
+            entry = obj(entry)
+            field = f"pools[{i}].entries[{j}].name"
+            if entry.get("type") == "item":
+                target = authored_id(entry.get("name"), bare=True)
+                graph.reference(node, target, ("item", "block"), field,
+                                phase="validation" if target in owners else "implementation",
+                                external=bool(target and target.startswith("minecraft:")))
+            elif entry.get("type") == "loot_table":
+                target = loot_path(entry.get("name"))
+                graph.reference(node, target, ("loot_table",), field, field="path")
+
+
+def loot_path(value):
+    if isinstance(value, str) and value.startswith("loot_tables/") and value.endswith(".json"):
+        try:
+            return safe_path(value)
+        except InputError:
+            pass
+    return None
+
+
+def world_references(graph, node, document, data):
+    kind = node["kind"]
+    if kind == "structure":
+        for dep in data.get("dependencies", ()):
+            target = dep["id"]
+            graph.reference(node, target, ("block",), "block_palette", external=target.startswith("minecraft:"),
+                            phase="validation" if dep["status"] == "automatic" and target.startswith("minecraft:")
+                            else "implementation")
+        return
+    source_type = data.get("source_type")
+    if not source_type:
+        return
+    body = obj(document.get(source_type))
+    if kind == "feature_rule":
+        target = authored_id(obj(body.get("description")).get("places_feature"), validate=_resource_id)
+        graph.reference(node, target, ("world_feature",), "description.places_feature",
+                        external=bool(target and target.startswith("minecraft:")))
+        field = "conditions.minecraft:biome_filter"
+        if "biome_ids" in data:
+            for target in data["biome_ids"]:
+                graph.reference(node, target, ("biome",), field)
+        elif selector := data.get("biome_selector"):
+            graph.unresolved(node, selector, ("biome",), "external",
+                             dict(kind="translated_biome_selector", path=node["path"], field=field), phase="validation")
+        else:
+            for test, value in _selector_leaves(obj(body.get("conditions")).get("minecraft:biome_filter")):
+                if test == "is_biome":
+                    target = authored_id(value, validate=_resource_id)
+                    graph.reference(node, target, ("biome",), field, certainty="uncertain", phase="validation",
+                                    external=bool(target and target.startswith("minecraft:")))
+        return
+
+    try:
+        children = composition_dependencies(document)
+    except ValueError:
+        children = ()
+    for value in children:
+        graph.reference(node, value, ("world_feature",),
+                        "places_feature" if source_type == "minecraft:scatter_feature" else "features",
+                        external=value.startswith("minecraft:"))
+    if source_type == TEMPLATE_KIND:
+        value = authored_id(body.get("structure_name"), validate=_resource_id)
+        graph.reference(node, value, ("structure",), "structure_name", external=bool(value and value.startswith("minecraft:")))
+        intersection = obj(obj(body.get("constraints")).get("block_intersection"))
+        block_fields = [("constraints.block_intersection.block_allowlist", value)
+                        for value in arr(intersection.get("block_allowlist"))]
+    elif source_type == "minecraft:ore_feature":
+        block_fields = []
+        for i, rule in enumerate(arr(body.get("replace_rules"))):
+            block_fields.append((f"replace_rules[{i}].places_block", obj(rule).get("places_block")))
+            block_fields.extend((f"replace_rules[{i}].may_replace", value) for value in arr(obj(rule).get("may_replace")))
+    elif source_type == "minecraft:single_block_feature":
+        block_fields = [("places_block", body.get("places_block"))]
+        block_fields.extend(("may_replace", value) for value in arr(body.get("may_replace")))
+        for face in ("bottom", "top"):
+            values = obj(body.get("may_attach_to")).get(face)
+            block_fields.extend((f"may_attach_to.{face}", value)
+                                for value in ((values,) if isinstance(values, str) else arr(values)))
+    elif source_type == "minecraft:tree_feature":
+        block_fields = [(f"{form}.{key}", obj(body[form]).get(key))
+                        for form, key in (("trunk", "trunk_block"), ("fancy_trunk", "trunk_block"),
+                                          ("pine_canopy", "leaf_block"), ("fancy_canopy", "leaf_block")) if form in body]
+        block_fields.extend((key, value) for key in ("base_block", "may_grow_on", "may_grow_through", "may_replace")
+                            for value in arr(body.get(key)))
+    else:
+        block_fields = ()
+    for field, value in block_fields:
+        target = authored_id(obj(value).get("name") if isinstance(value, dict) else value,
+                             bare=True, validate=_block_id)
+        graph.reference(node, target, ("block",), field, external=bool(target and target.startswith("minecraft:")))

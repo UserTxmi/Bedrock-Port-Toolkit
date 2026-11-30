@@ -1,0 +1,211 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from bedrock_port import port_inventory
+from bedrock_port.behavior_export import export_behaviors
+from bedrock_port.planner import plan_addon
+from bedrock_port.reader import read_addon
+from tests.fixtures import build
+from tests.structure_fixture import encode_structure
+from tests.test_custom_biomes import lagoon, leaf, rule
+from tests.test_script_patterns import SOURCE
+
+
+class PortInventoryTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root, self.archive = build(scratch.name)
+
+    def put(self, path, data):
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, bytes):
+            path.write_bytes(data)
+        else:
+            path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def node(self, report, path, family, identifier=None):
+        node, = [node for node in report["nodes"] if node["path"] == path and node["family"] == family
+                 and (identifier is None or node.get("id") == identifier)]
+        return node
+
+    def test_mixed_pack_edges_are_scoped_and_typed(self):
+        self.put("Logic/loot_tables/tile.json", {"pools": [{"rolls": 1, "entries": [
+            {"type": "item", "name": "claylab:chip"}]}]})
+        bp = self.root / "Logic/blocks/tile.json"
+        block = json.loads(bp.read_text(encoding="utf-8"))
+        block["minecraft:block"]["components"]["minecraft:loot"] = "loot_tables/tile.json"
+        self.put("Logic/blocks/tile.json", block)
+        self.put("Art/Nested/entity/mob.json", {"format_version": "1.10.0", "minecraft:client_entity": {
+            "description": {"identifier": "claylab:mob", "geometry": {"default": "geometry.shared"},
+                            "textures": {"default": "textures/art/tile"},
+                            "animations": {"idle": "animation.mob.idle"}}}})
+        self.put("Art/Nested/models/mob.json", {"format_version": "1.12.0", "minecraft:geometry": [
+            {"description": {"identifier": name, "texture_width": 16, "texture_height": 16},
+             "bones": [{"name": "root", "pivot": [0, 0, 0]}]} for name in ("geometry.shared", "geometry.other")]})
+        self.put("Art/Nested/animations/mob.json", {"format_version": "1.8.0", "animations": {
+            "animation.mob.idle": {"animation_length": 1, "bones": {"root": {"rotation": [0, 0, 0]}}}}})
+        self.put("Logic/entities/mob.json", {"format_version": "1.21.0", "minecraft:entity": {
+            "description": {"identifier": "claylab:mob"}, "components": {"minecraft:health": {"value": 12}}}})
+        self.put("Logic/features/tile.json", {"format_version": "1.13.0", "minecraft:ore_feature": {
+            "description": {"identifier": "claylab:tile"}, "count": 8,
+            "replace_rules": [{"places_block": "claylab:tile", "may_replace": ["minecraft:stone"]}]}})
+        self.put("Logic/structures/claylab/marker.mcstructure", encode_structure(
+            (1, 1, 1), [("claylab:tile", {})], {(0, 0, 0): 0}))
+        self.put("Logic/biomes/lagoon.json", lagoon("claylab:lagoon"))
+        placement = rule(leaf("claylab:lagoon", "is_biome"))
+        placement["minecraft:feature_rules"]["description"] = {
+            "identifier": "claylab:attach", "places_feature": "claylab:tile"}
+        self.put("Logic/feature_rules/attach.json", placement)
+        self.put("Logic/misc/note.txt", "claylab:chip geometry.other")
+        self.put("Art/Nested/misc/shadow.json", {"minecraft:item": {
+            "description": {"identifier": "claylab:chip"}}})
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        report = port_inventory.unified_inventory(self.root)
+        self.assertEqual(report, port_inventory.unified_inventory(self.root))
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        encoded = json.dumps(report, allow_nan=False)
+        self.assertNotIn(str(self.root), encoded)
+        self.assertEqual(json.loads(encoded), report)
+        self.assertEqual(len({n["key"] for n in report["nodes"]}), len(report["nodes"]))
+        item = self.node(report, "items/minerals/chip.json", "item")
+        tile = self.node(report, "blocks/tile.json", "block")
+        recipe = self.node(report, "recipes/tile.json", "recipe")
+        loot = self.node(report, "loot_tables/tile.json", "loot_table")
+        feature = self.node(report, "features/tile.json", "worldgen")
+        texture = self.node(report, "textures/art/tile.png", "texture")
+        model = self.node(report, "models/mob.json", "model", "geometry.shared")
+        other = self.node(report, "models/mob.json", "model", "geometry.other")
+        clip = self.node(report, "animations/mob.json", "animation")
+        client = self.node(report, "entity/mob.json", "entity")
+        mob = self.node(report, "entities/mob.json", "entity")
+        behavior = self.node(report, "entities/mob.json", "behavior")
+        note = self.node(report, "misc/note.txt", "unknown")
+        shadow = self.node(report, "misc/shadow.json", "unknown")
+        structure = self.node(report, "structures/claylab/marker.mcstructure", "structure")
+        biome = self.node(report, "biomes/lagoon.json", "biome")
+        attach = self.node(report, "feature_rules/attach.json", "worldgen")
+        self.assertEqual((item["status"], recipe["status"], note["status"]), ("partial", "automatic", "manual"))
+        self.assertEqual(report["metrics"]["recipe"], {"automatic": 1, "partial": 0, "manual": 0, "blocked": 0})
+        edges = {(e["prerequisite"], e["dependent"], e["necessity"], e["certainty"], e["phase"])
+                 for e in report["edges"] if e["evidence"]}
+        for pre, dep in ((item, recipe), (tile, recipe), (item, loot), (loot, tile), (tile, feature),
+                         (texture, tile), (model, client), (texture, client), (behavior, mob),
+                         (tile, structure), (feature, attach), (biome, attach)):
+            self.assertIn((pre["key"], dep["key"], "required", "proven", "implementation"), edges)
+        self.assertIn((clip["key"], client["key"], "optional", "proven", "implementation"), edges)
+        self.assertIn((client["key"], mob["key"], "optional", "proven", "validation"), edges)
+        self.assertFalse(any({other["key"], note["key"], shadow["key"]}.intersection(e[:2]) for e in edges))
+        external, = [r for r in report["requirements"] if r["target"] == "minecraft:stone"]
+        self.assertEqual((external["dependent"], external["resolution"]), (feature["key"], "external"))
+
+    def test_behavior_export_still_emits_a_standalone_profile(self):
+        path = "Logic/entities/mob.json"
+        self.put(path, {"format_version": "1.21.0", "minecraft:entity": {
+            "description": {"identifier": "claylab:mob"}, "components": {"minecraft:health": {"value": 12}}}})
+        output = self.root.parent / "profile"
+        report = export_behaviors(self.root, output, "claylab:mob")
+        row, = report["selected"]
+        self.assertEqual((report["status"], report["runtime"], report["parity"], report["rejected"], report["unmatched"]),
+                         ("partial", "not_generated", "not_verified", [], []))
+        self.assertEqual((row["id"], row["source"]), ("claylab:mob", path))
+        self.assertIn("physics", row["outputs"])
+        profile = json.loads((output / row["outputs"]["physics"]).read_bytes())
+        self.assertEqual((profile["id"], profile["profile"], profile["runtime"]),
+                         ("claylab:mob", "physics", "not_generated"))
+
+    def test_missing_requirements_and_script_closure(self):
+        manifest = self.root / "Logic/manifest.json"
+        original = json.loads(manifest.read_text(encoding="utf-8"))
+        original["modules"].append({"type": "script", "language": "javascript", "entry": "scripts/main.js"})
+        self.put("Logic/manifest.json", original)
+        self.put("Logic/scripts/main.js", 'import "./helper.js";\nimport "./missing.js";\n')
+        self.put("Logic/scripts/helper.js", "export const n = 1;\n")
+        self.put("Logic/scripts/unreached.js", 'const incidental = "claylab:tile";\n')
+        with patch.object(port_inventory, "read_addon", wraps=read_addon) as read:
+            report = port_inventory.unified_inventory(self.root)
+            read.assert_called_once_with(self.root)
+        main = self.node(report, "scripts/main.js", "script")
+        helper = self.node(report, "scripts/helper.js", "script")
+        unused = self.node(report, "scripts/unreached.js", "script")
+        recipe = self.node(report, "recipes/tile.json", "recipe")
+        self.assertEqual(main["status"], "blocked")
+        self.assertEqual((recipe["status"], recipe["standalone_status"]), ("blocked", "partial"))
+        requirement, = [r for r in report["requirements"] if r["dependent"] == main["key"]]
+        self.assertEqual((requirement["target"], requirement["resolution"], requirement["certainty"]),
+                         ("./missing.js", "missing", "proven"))
+        edge, = [e for e in report["edges"] if e["dependent"] == main["key"]]
+        self.assertEqual((edge["prerequisite"], edge["necessity"], edge["certainty"], edge["phase"]),
+                         (helper["key"], "required", "proven", "implementation"))
+        self.assertFalse(any(unused["key"] in (e["prerequisite"], e["dependent"]) for e in report["edges"]))
+        self.assertFalse(any(n["path"] == "scripts/missing.js" for n in report["nodes"]))
+        self.put("Logic/scripts/main.js", 'import "./helper.js";\n')
+        closed = port_inventory.unified_inventory(self.root)
+        self.assertTrue(any(p.get("script", {}).get("import_closure_complete") for p in closed["packs"]))
+        self.assertFalse(closed["requirements"])
+
+    def test_mechanic_uses_static_selector_and_keeps_tag_origin_external(self):
+        manifest = json.loads((self.root / "Logic/manifest.json").read_text(encoding="utf-8"))
+        manifest["modules"].append({"type": "script", "language": "javascript", "entry": "scripts/main.js"})
+        manifest["dependencies"].append({"module_name": "@minecraft/server", "version": "2.0.0"})
+        self.put("Logic/manifest.json", manifest)
+        self.put("Logic/scripts/main.js", SOURCE)
+        self.put("Logic/items/meal.json", {"format_version": "1.21.90", "minecraft:item": {
+            "description": {"identifier": "claylab:meal"}, "components": {"demo:meal": {}}}})
+        report = port_inventory.unified_inventory(self.root)
+        item = self.node(report, "items/meal.json", "item")
+        mechanic = self.node(report, "scripts/main.js", "mechanic", "demo:meal")
+        script = self.node(report, "scripts/main.js", "script")
+        self.assertEqual(mechanic["status"], "partial")
+        self.assertEqual(mechanic["emission"], "not_planned")
+        links = {(e["prerequisite"], e["dependent"], e["evidence"]["kind"]) for e in report["edges"]}
+        self.assertIn((script["key"], mechanic["key"], "script_registration"), links)
+        self.assertIn((mechanic["key"], item["key"], "script_binding"), links)
+        tag, = [r for r in report["requirements"] if r.get("dependent") == mechanic["key"]]
+        self.assertEqual((tag["target"], tag["resolution"], tag["phase"]), ("demo:ready", "external", "validation"))
+        bp, = [p for p in report["packs"] if p["kind"] == "data"]
+        self.assertEqual(bp["script"]["state_sites"]["tag:read"], 1)
+        self.assertFalse(bp["script"]["execution_proven"])
+
+    def test_missing_manifest_version_does_not_link_out_of_scope_textures(self):
+        manifest = json.loads((self.root / "Logic/manifest.json").read_text(encoding="utf-8"))
+        manifest["dependencies"][0]["version"] = [2, 0, 0]
+        self.put("Logic/manifest.json", manifest)
+        report = port_inventory.unified_inventory(self.root)
+        self.assertEqual(json.loads(json.dumps(report)), report)
+        item = self.node(report, "items/minerals/chip.json", "item")
+        texture = self.node(report, "textures/art/chip.png", "texture")
+        self.assertEqual(item["status"], "blocked")
+        self.assertFalse(any(e["prerequisite"] == texture["key"] and e["dependent"] == item["key"] for e in report["edges"]))
+        manifest_requirement, = [r for r in report["requirements"] if r["evidence"]["kind"] == "manifest_dependency"]
+        self.assertEqual((manifest_requirement["target"], manifest_requirement["resolution"],
+                          manifest_requirement["evidence"]["version"]), (texture["pack_uuid"], "unresolved", [2, 0, 0]))
+
+    def test_schema_handoff_fixture_reports_missing_assets(self):
+        handoff = Path(__file__).resolve().parents[1] / "out/v073/inventory"
+        if not handoff.is_dir():
+            self.skipTest("out/ handoff files are not distributed with source")
+        schema = json.loads((handoff / "schema.json").read_text(encoding="utf-8"))
+        report = port_inventory.unified_inventory(handoff / "fixture")
+        self.assertEqual(set(report), set(schema["required"]))
+        item = self.node(report, "items/token.json", "item")
+        client = self.node(report, "entity/observer.json", "entity")
+        model = self.node(report, "models/observer.json", "model")
+        self.assertEqual((item["status"], client["status"], model["status"]), ("blocked", "blocked", "partial"))
+        self.assertEqual({(r["target"], r["dependent"], r["resolution"]) for r in report["requirements"]},
+                         {("textures/token.png", item["key"], "missing"),
+                          ("textures/observer.png", client["key"], "missing")})
+
+    def test_archive_reuse_preserves_effective_plan_and_finds_blocked_recipe_targets(self):
+        before = plan_addon(self.archive).report()
+        report = port_inventory.unified_inventory(self.archive)
+        self.assertEqual(plan_addon(self.archive).report(), before)
+        recipe = self.node(report, "recipes/bright.json", "recipe")
+        bright = self.node(report, "items/bright.json", "item")
+        self.assertEqual((recipe["status"], bright["status"]), ("blocked", "manual"))
+        self.assertTrue(any(e["prerequisite"] == bright["key"] and e["dependent"] == recipe["key"] for e in report["edges"]))
+        self.assertFalse(any(n.get("id") == "pixelkiln:bright" and n["family"] == "texture" for n in report["nodes"]))

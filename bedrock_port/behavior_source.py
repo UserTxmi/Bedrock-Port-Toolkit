@@ -198,7 +198,11 @@ def _profiles(row, doc, entity, pack_blockers, spawn, members):
 
 def plan_behavior_exports(input_path, identifier):
     """Return selected base/conditional profiles, rejections, and whether the requested ID exists."""
-    packs = read_addon(input_path)
+    return plan_pack_behaviors(read_addon(input_path), identifier)
+
+
+def plan_pack_behaviors(packs, identifier=None):
+    """Analyze behavior profiles from an existing read_addon snapshot."""
     context = _manifest_context(packs)
     records = list(_candidates(packs))
     spawn, members = _spawn_blockers(packs), _custom_family_members(records)

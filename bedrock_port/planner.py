@@ -654,7 +654,11 @@ def plan_addon(path: str | Path, *, rotation: int = 0) -> Plan:
     """Read, inventory and validate a local add-on without writing any files."""
     if type(rotation) is not int or rotation not in (0, 90, 180, 270):
         raise InputError("rotation must be 0, 90, 180, or 270 degrees")
-    packs = read_addon(path)
+    return plan_packs(read_addon(path), rotation=rotation)
+
+
+def plan_packs(packs: tuple[Pack, ...], *, rotation: int = 0) -> Plan:
+    """Plan the already validated snapshot returned by read_addon."""
     closures, issues = _dependencies(packs)
     definitions = [definition for pack in packs for definition in _definitions(pack)]
     duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
