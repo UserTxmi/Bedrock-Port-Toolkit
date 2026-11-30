@@ -9,8 +9,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from bedrock_port.__main__ import main
 from bedrock_port.port_compare import compare_inventory
 from bedrock_port.reader import InputError
+from tests import advanced_fixture
+
+
+MINECRAFT_IMPORTS = '''import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+'''
 
 
 class PortCompareTests(unittest.TestCase):
@@ -27,9 +35,10 @@ class PortCompareTests(unittest.TestCase):
         path.write_bytes(contents if isinstance(contents, bytes) else contents.encode())
         return path
 
-    def snapshot(self):
-        return {path.relative_to(self.host).as_posix(): path.read_bytes() if path.is_file() else None
-                for path in self.host.rglob("*")}
+    def snapshot(self, root=None):
+        root = root or self.host
+        return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+                for path in root.rglob("*")}
 
     @staticmethod
     def entry(family, name, *, key=None, kind=None):
@@ -39,7 +48,8 @@ class PortCompareTests(unittest.TestCase):
 
     def compare(self, entries, *, error=None, host=None):
         data = {"nodes": entries}
-        before = self.snapshot(), deepcopy(data)
+        observed_root = host if error is None else None
+        before = self.snapshot(observed_root), deepcopy(data)
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             if error is None:
@@ -50,7 +60,7 @@ class PortCompareTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), error)
                 report = None
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
-        self.assertEqual((self.snapshot(), data), before)
+        self.assertEqual((self.snapshot(observed_root), data), before)
         return report
 
     def test_typed_paths_and_calls_are_hints_not_fidelity(self):
@@ -62,7 +72,7 @@ class PortCompareTests(unittest.TestCase):
         for path in (asset, recipe, placed):
             self.write(path, "{}")
         self.write(template, b"opaque NBT bytes, not loaded")
-        self.write(java, '''class Manual {
+        self.write(java, MINECRAFT_IMPORTS + '''class Manual {
   void example() {
     Registry.register(BuiltInRegistries.ITEM, Identifier.fromNamespaceAndPath("fixture", "chip"), chip);
     Registry.register(BuiltInRegistries.ENTITY_TYPE, Identifier.parse("fixture:beast"), beast);
@@ -115,7 +125,7 @@ class PortCompareTests(unittest.TestCase):
     def test_reports_id_owners_and_casefolded_file_and_directory_collisions(self):
         dup = "src/main/java/Manual.java"
         call = 'Registry.register(BuiltInRegistries.ITEM, "fixture:duplicate", item);'
-        self.write(dup, f"class Manual {{ void example() {{\n{call}\n{call}\n}} }}")
+        self.write(dup, MINECRAFT_IMPORTS + f"class Manual {{ void example() {{\n{call}\n{call}\n}} }}")
         recipe = "data/fixture/recipe/shared.json"
         for root in ("src/main/resources", "src/generated/main/resources"):
             self.write(f"{root}/{recipe}", "{}")
@@ -138,7 +148,7 @@ class PortCompareTests(unittest.TestCase):
         for row in rows.values():
             self.assertEqual((row["status"], row["confidence"], row["verification"]),
                              ("conflict", "ambiguous", "not_run"))
-        self.assertEqual([e["line"] for e in rows["item:duplicate"]["evidence"]], [2, 3])
+        self.assertEqual([e["line"] for e in rows["item:duplicate"]["evidence"]], [5, 6])
         self.assertEqual({e["kind"] for e in rows["recipe:shared"]["evidence"]},
                          {"duplicate_host_resource"})
         for key, path in (("item:case", case), ("structure:blocked/nested", parent), ("recipe:folder", folder)):
@@ -170,6 +180,101 @@ class PortCompareTests(unittest.TestCase):
         self.assertEqual(report.get("existing_keys"), ["item:visible"])
         self.assertEqual(report["pending_keys"], ["item:hidden"])
         self.assertEqual(self.snapshot(), before)
+
+    def test_call_requires_production_location_and_unshadowed_minecraft_names(self):
+        cases = {
+            "game_test": ("src/gametest/java/Checks.java", MINECRAFT_IMPORTS, ""),
+            "other_set": ("src/unknown/java/Extra.java", MINECRAFT_IMPORTS, ""),
+            "fake": ("src/main/java/Fake.java", "", "class Registry {} class BuiltInRegistries {}"),
+            "local": ("src/main/java/Local.java", MINECRAFT_IMPORTS, "var Registry = replacement;"),
+            "nested": ("src/main/java/Nested.java", MINECRAFT_IMPORTS, "class BuiltInRegistries {}"),
+            "identifier": ("src/main/java/Shadowed.java", MINECRAFT_IMPORTS, "class Identifier {}"),
+            "real": ("src/client/java/Client.java", MINECRAFT_IMPORTS, ""),
+        }
+        for name, (path, imports, shadow) in cases.items():
+            self.write(path, imports + f'''class Code {{
+    void register() {{
+        {shadow}
+        Registry.register(BuiltInRegistries.ITEM, Identifier.fromNamespaceAndPath("fixture", "{name}"), item);
+    }}
+}}''')
+        qualified = "src/main/java/Qualified.java"
+        self.write(qualified, '''class Qualified {
+    void register() {
+        net.minecraft.core.Registry.register(net.minecraft.core.registries.BuiltInRegistries.ITEM,
+            net.minecraft.resources.Identifier.parse("fixture:qualified"), item);
+    }
+}''')
+        entries = [self.entry("item", name) for name in (*cases, "qualified")]
+        report = self.compare(entries)
+        self.assertEqual(report["existing_keys"], ["item:qualified", "item:real"])
+        self.assertEqual(report["conflict_keys"], [])
+        self.assertEqual(report["pending_keys"], sorted(set(e["key"] for e in entries) - set(report["existing_keys"])))
+        for row in report["observations"]:
+            name = row["id"].partition(":")[2]
+            if name in ("real", "qualified"):
+                path, line = (qualified, 3) if name == "qualified" else (cases[name][0], 7)
+                expected = ("apparent_registration", "static_call", [{"kind": "registration_call", "path": path, "line": line}])
+            else:
+                expected = ("uncertain_candidate", "textual_only", [{"kind": "java_literal", "path": cases[name][0]}])
+            self.assertEqual((row["status"], row["confidence"], row["evidence"]), expected)
+            self.assertEqual(row["verification"], "not_run")
+
+    def test_embedded_loot_compares_exact_expected_paths_against_convert_and_hand_authored_hosts(self):
+        expected = "data/enamelworks/loot_table/blocks/tile.json"
+        row = self.entry("loot_table", "bedrock_alias")
+        row.update(id="enamelworks:bedrock_alias", path="loot_tables/blocks/bedrock_alias.json",
+                   emission="embedded", resource_locations=[expected])
+        addon = advanced_fixture.build(self.host.parent / "addon")
+        converted = self.host.parent / "converted"
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["convert", str(addon), str(converted)])
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        self.assertEqual(out.getvalue(), json.dumps(json.loads(out.getvalue()), indent=2, sort_keys=True) + "\n")
+        generated_path = f"src/generated/main/resources/{expected}"
+        original = (converted / generated_path).read_bytes()
+        self.assertTrue(original)
+
+        def observation(status, confidence, evidence, *, node=row, host=None):
+            report = self.compare([node], host=host)
+            result, = report["observations"]
+            self.assertEqual((result["status"], result["confidence"], result["verification"], result["evidence"]),
+                             (status, confidence, "not_run", evidence))
+            self.assertEqual(report["existing_keys"], [node["key"]] if status == "present_resource" else [])
+            self.assertEqual(report["pending_keys"], [] if status == "present_resource" else [node["key"]])
+            self.assertEqual(report["conflict_keys"], [node["key"]] if status == "conflict" else [])
+
+        observation("present_resource", "path_only", [{"kind": "resource_path", "path": generated_path}], host=converted)
+        self.assertEqual((converted / generated_path).read_bytes(), original)
+        leaf = f"src/main/resources/{expected}"
+        guess = "src/main/resources/data/enamelworks/loot_table/bedrock_alias.json"
+        self.write(guess, "{}")
+        observation("missing_or_unobserved", "none", [])
+        test_resource = f"src/gametest/resources/{expected}"
+        self.write(test_resource, "{}")
+        observation("uncertain_candidate", "path_only", [{"kind": "non_production_resource", "path": test_resource}])
+        directory_host = self.host.parent / "directory-collision"
+        manifest = "src/main/resources/fabric.mod.json"
+        (directory_host / manifest).parent.mkdir(parents=True)
+        (directory_host / manifest).write_bytes((self.host / manifest).read_bytes())
+        (directory_host / leaf).mkdir(parents=True)
+        observation("conflict", "ambiguous", [{"kind": "destination_path", "path": leaf}], host=directory_host)
+        self.assertTrue((directory_host / leaf).is_dir())
+        self.write(leaf, "{}")
+        observation("present_resource", "path_only", [{"kind": "resource_path", "path": leaf}])
+        observation("missing_or_unobserved", "none", [], node={**row, "resource_locations": []})
+        observation("missing_or_unobserved", "none", [], node={k: v for k, v in row.items() if k != "resource_locations"})
+        second = "data/enamelworks/loot_table/blocks/second.json"
+        multiple = {**row, "resource_locations": [second, expected]}
+        observation("uncertain_candidate", "path_only", [{"kind": "resource_path", "path": leaf}], node=multiple)
+        second_leaf = f"src/main/resources/{second}"
+        self.write(second_leaf, "{}")
+        observation("present_resource", "path_only", [{"kind": "resource_path", "path": path}
+                                                      for path in (second_leaf, leaf)], node=multiple)
+        self.write(generated_path, "{}")
+        observation("conflict", "ambiguous", [{"kind": "duplicate_host_resource", "path": path}
+                                               for path in (generated_path, leaf)])
 
     def test_unicode_escapes_do_not_turn_comment_text_into_registration_evidence(self):
         self.write("src/main/java/Escapes.java", r'''

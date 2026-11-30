@@ -42,6 +42,7 @@ def _write_times(info):
 _COMPARE_EXCLUDED = {"build", "out", "target", "cache", "caches", "node_modules", "vendor",
                      "private", "secret", "secrets", "credentials", "keys"}
 _COMPARE_SOURCES = {"java", "resources"}
+_COMPARISON_PRODUCTION = ("src/main", "src/client", "src/generated/main")
 
 
 def _comparison_source(parts):
