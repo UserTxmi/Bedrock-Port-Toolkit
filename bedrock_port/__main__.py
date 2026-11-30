@@ -67,9 +67,35 @@ def main(argv=None):
     mob.add_argument("--geometry", metavar="ID", help="optional exact match to the client default geometry")
     mob.add_argument("--texture", metavar="RP_RELATIVE_PATH", help="optional exact match to the bound PNG path")
     mob.add_argument("--clip", metavar="ID", help="play a bound looping clip using native walk progress instead of source timing")
+    scripts = commands.add_parser(
+        "analyze-scripts", help="report script patterns and dependencies as JSON without executing code",
+    )
+    scripts.add_argument("input", help="directory or ZIP-based Bedrock archive")
+    mechanic = commands.add_parser(
+        "generate-mechanic", help="generate one evidenced native Fabric mechanic",
+        description="Select one exact item/component binding. No whole-addon conversion or runtime verification. "
+                    "Use --partial only to emit an isolated branch with reported external behavior still pending.",
+        allow_abbrev=False,
+    )
+    mechanic.add_argument("input", help="directory or ZIP-based Bedrock archive")
+    mechanic.add_argument("output", help="new directory for the native Fabric project")
+    mechanic.add_argument("--item", required=True, metavar="ID", help="exact bound item identifier")
+    mechanic.add_argument("--component", required=True, metavar="ID", help="exact custom component identifier")
+    mechanic.add_argument("--partial", action="store_true", help="opt in to emitting only the isolated branch")
     args = parser.parse_args(argv)
     try:
-        if args.command == "generate-mob":
+        if args.command == "analyze-scripts":
+            from .script_report import inspect_script_pack
+
+            report = inspect_script_pack(args.input)
+        elif args.command == "generate-mechanic":
+            from .script_native import generate_mechanic
+
+            try:
+                report = generate_mechanic(args.input, args.output, args.item, args.component, args.partial)
+            except ValueError as exc:
+                raise InputError(str(exc)) from exc
+        elif args.command == "generate-mob":
             from .behavior_native import generate_mob
 
             try:
