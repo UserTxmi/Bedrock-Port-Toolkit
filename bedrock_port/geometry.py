@@ -1,9 +1,11 @@
 """Normalize the Bedrock cuboid subset into native Java entity model data.
 
-Accepts 1.12.0 and 1.16.0 documents with positive integral cube sizes and
-nonnegative integral box UVs. Per-face UVs, planes, meshes, scale, and unknown
-fields are unsupported. Mirror is inherited from the bone unless overridden by
-the cube; it is a box-UV flag, not a transform on the bone or its children.
+Accepts a strict cuboid subset of modern 1.12.0, 1.16.0, 1.21.0 and 1.26.0
+geometry, including single-axis planes. Box UVs require integral sizes and
+nonnegative integral offsets. Explicit per-face UVs allow fractional sizes.
+Meshes, scale, and unknown fields are unsupported. Mirror is inherited from the
+bone unless overridden by the cube; it is a box-UV flag, not a transform on the
+bone or its children. Effective mirror is unsupported on a per-face cube.
 
 All pivots/origins/sizes are in model pixels (16 per block), with no entity
 root/ground offset baked in. The basis changes from Bedrock to Java by
@@ -21,11 +23,17 @@ changes vertices, not the atlas layout. A rotated cube must be posed separately
 from its bone, e.g. as a child part. Optional visible_bounds_width/height and
 visible_bounds_offset are culling metadata in blocks, not pose data. Texture
 resource paths belong to the client entity, not the geometry document.
+
+Per-face cubes replace `uv` and `mirror` with `uv_mode: "faces"` and `faces`.
+See geometry_uv for the Java-direction keys, directed atlas rectangles, and
+local quad corner order. Do not submit these cubes to the box atlas baker.
 """
+
+from .geometry_uv import _JAVA_FACE
 
 # Keep source numerics bounded before composing local coordinates for Java floats.
 _MAX_MAGNITUDE = 2**20
-_SUPPORTED_VERSIONS = ("1.12.0", "1.16.0")
+_SUPPORTED_VERSIONS = ("1.12.0", "1.16.0", "1.21.0", "1.26.0")
 _ZERO = [0, 0, 0]
 
 
@@ -77,16 +85,45 @@ def _difference(point, pivot):
     return [a - b for a, b in zip(point, pivot)]
 
 
+def _face_uv(value, atlas, path):
+    _object(value, _JAVA_FACE, path)
+    if not value:
+        raise ValueError(f"{path}: expected at least one face")
+    width, height = atlas
+    faces = {}
+    for source, raw in value.items():
+        here = f"{path}.{source}"
+        face = _object(raw, {"uv", "uv_size"}, here)
+        if not face:
+            # Preserve the standalone export diagnostic for an empty face body.
+            raise ValueError(f"{path}: expected an array of length 2")
+        u0, v0 = _vector(face.get("uv"), f"{here}.uv", 2)
+        du, dv = _vector(face.get("uv_size"), f"{here}.uv_size", 2)
+        u1, v1 = u0 + du, v0 + dv
+        if not (0 <= u0 <= width and 0 <= u1 <= width and 0 <= v0 <= height and 0 <= v1 <= height):
+            raise ValueError(f"{here}: face UV extends outside the {width}x{height} texture atlas")
+        faces[_JAVA_FACE[source]] = [u0, v0, u1, v1]
+    return faces
+
+
 def _cube(value, bone_pivot, bone_mirror, atlas, path):
     fields = {"origin", "size", "uv", "pivot", "rotation", "inflate", "mirror"}
     cube = _object(value, fields, path)
     x, y, z = _vector(cube.get("origin"), f"{path}.origin")
-    # Integral sizes keep the box-UV net on pixel boundaries.
-    dx, dy, dz = size = _vector(cube.get("size"), f"{path}.size", integer=True, minimum=1)
-    u, v = uv = _vector(cube.get("uv"), f"{path}.uv", 2, integer=True, minimum=0)
-    width, height = atlas
-    if u + 2 * (dx + dz) > width or v + dz + dy > height:
-        raise ValueError(f"{path}.uv: box UV extends outside the {width}x{height} texture atlas")
+    uv = cube.get("uv")
+    per_face = isinstance(uv, dict)
+    # Integral sizes keep the native box-UV net on pixel boundaries.
+    dx, dy, dz = size = _vector(cube.get("size"), f"{path}.size", integer=not per_face, minimum=0)
+    if size.count(0) > 1:
+        raise ValueError(f"{path}.size: expected a cuboid or single-axis plane")
+    if per_face:
+        atlas_fields = {"uv_mode": "faces", "faces": _face_uv(uv, atlas, f"{path}.uv")}
+    else:
+        u, v = uv = _vector(uv, f"{path}.uv", 2, integer=True, minimum=0)
+        width, height = atlas
+        if u + 2 * (dx + dz) > width or v + dz + dy > height:
+            raise ValueError(f"{path}.uv: box UV extends outside the {width}x{height} texture atlas")
+        atlas_fields = {"uv": uv}
 
     rotation = _java_axes(_vector(cube.get("rotation", _ZERO), f"{path}.rotation"))
     if any(rotation) and "pivot" not in cube:
@@ -94,12 +131,15 @@ def _cube(value, bone_pivot, bone_mirror, atlas, path):
     pivot = (_java_axes(_vector(cube["pivot"], f"{path}.pivot"))
              if "pivot" in cube else bone_pivot)
     inflate = _number(cube.get("inflate", 0), f"{path}.inflate")
-    if min(size) + 2 * inflate <= 0:
+    if any(extent + 2 * inflate <= 0 for extent in size if extent) or (0 in size and inflate < 0):
         raise ValueError(f"{path}.inflate: inflation collapses or inverts the cuboid")
+    mirror = _mirror(cube.get("mirror", bone_mirror), f"{path}.mirror")
+    if per_face and mirror:
+        raise ValueError(f"{path}.mirror: mirror is unsupported with per-face UV")
     return {
-        "origin": _difference([-x - dx, -y - dy, z], pivot), "size": size, "uv": uv,
+        "origin": _difference([-x - dx, -y - dy, z], pivot), "size": size, **atlas_fields,
         "pivot": _difference(pivot, bone_pivot), "rotation": rotation, "inflate": inflate,
-        "mirror": _mirror(cube.get("mirror", bone_mirror), f"{path}.mirror"),
+        **({} if per_face else {"mirror": mirror}),
     }
 
 
@@ -123,7 +163,7 @@ def _parent_first(bones, path):
 
 
 def parse_geometry(document: dict) -> dict[str, dict]:
-    """Parse modern box-UV cuboids; reject any unsupported entry with ValueError."""
+    """Parse the supported modern cuboid subset; reject unsupported entries with ValueError."""
     _object(document, {"format_version", "minecraft:geometry"}, "geometry document")
     if document.get("format_version") not in _SUPPORTED_VERSIONS:
         raise ValueError(f"format_version: expected one of {_SUPPORTED_VERSIONS}")
