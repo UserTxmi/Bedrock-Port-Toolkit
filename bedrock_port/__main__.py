@@ -18,8 +18,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser(
         "inspect", help="inventory supported and unsupported content",
-        usage="%(prog)s [-h] [--rotation {0,90,180,270}] input [--summary]\n"
-              "       %(prog)s input --unified [--details] [--family FAMILY]",
+        usage="%(prog)s [-h] [--rotation {0,90,180,270}] input [--summary]",
+        epilog="Unified inventory: %(prog)s input --unified [--details] [--family FAMILY]",
     )
     inspect.add_argument("input", help="directory or ZIP-based Bedrock archive")
     inspect.add_argument("--summary", action="store_true",

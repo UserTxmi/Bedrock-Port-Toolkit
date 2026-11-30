@@ -35,13 +35,16 @@ def _select(records, family):
     return {row["key"] for row in records if family is None or row["family"] == family}
 
 
+def _select_requirements(requirements, selected):
+    # Pack-level requirements have no node; retain them in each family view.
+    return [row for row in requirements if "dependent" not in row or row["dependent"] in selected]
+
+
 def _inventory_view(inventory, selected, family, details):
     nodes = [row for row in inventory["nodes"] if row["key"] in selected]
     edges = [edge for edge in inventory["edges"]
              if edge["prerequisite"] in selected or edge["dependent"] in selected]
-    # Pack-level requirements have no node; retain them in each family view.
-    requirements = [row for row in inventory["requirements"] if row.get("dependent") in selected
-                    or "dependent" not in row]
+    requirements = _select_requirements(inventory["requirements"], selected)
     packs = inventory["packs"]
     report = {"family": family, "limitations": [INVENTORY_LIMITS],
               "metrics": {group: counts for group, counts in inventory["metrics"].items()
@@ -102,7 +105,8 @@ def _plan(inventory, comparison, priority):
     return schedule
 
 
-def _plan_view(schedule, selected, family, details, comparison):
+def _plan_view(schedule, requirements, selected, family, details, comparison):
+    requirements = _select_requirements(requirements, selected)
     work = {key: row for key, row in schedule["work"].items() if key in selected}
     waves = [[key for key in wave if key in selected] for wave in schedule["frontiers"]]
     cycles = {head: members for head, members in schedule["cycles"].items() if selected.intersection(members)}
@@ -115,8 +119,9 @@ def _plan_view(schedule, selected, family, details, comparison):
               "summary": {"work": len(work), "actions": Counter(row["action"] for row in work.values()),
                           "held_components": len(held), "hold_reasons": Counter(row["reason"] for row in held.values()),
                           "cycles": len(cycles), "scheduled": sum(map(len, waves)), "frontiers": len(waves),
+                          "requirements": Counter(row["resolution"] for row in requirements),
                           "inexact_impact": sum(not row["impact"]["exact"] for row in work.values() if "impact" in row)}}
-    fields = {"work": work, "frontiers": waves, "cycles": cycles, "held": held,
+    fields = {"work": work, "frontiers": waves, "cycles": cycles, "held": held, "requirements": requirements,
               "constraints": constraints, "implementation_families": batches}
     if comparison:
         report["project"] = {"summary": _comparison_summary(comparison, selected),
@@ -150,4 +155,4 @@ def port_report(args):
     if args.command == "compare-project":
         return _comparison_view(comparison, selected, args.family, args.details)
     schedule = _plan(inventory, comparison, args.priority)
-    return _plan_view(schedule, selected, args.family, args.details, comparison)
+    return _plan_view(schedule, inventory["requirements"], selected, args.family, args.details, comparison)

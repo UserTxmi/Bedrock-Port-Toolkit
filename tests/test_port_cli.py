@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,8 @@ from unittest.mock import patch
 
 from bedrock_port.__main__ import main
 from tests.fixtures import build
+from tests.port_workflow_fixture import build as build_workflow
+from tests.test_feature_graph import feature, scatter
 
 
 class PortCliTests(unittest.TestCase):
@@ -101,70 +104,123 @@ class PortCliTests(unittest.TestCase):
     def test_compare_and_plan_adapt_to_host_without_dropping_prerequisites(self):
         java = self.host / 'src/main/java/Register.java'
         java.parent.mkdir(parents=True)
-        java.write_text('Registry.register(BuiltInRegistries.ITEM,"claylab:chip",chip);', encoding='utf-8')
-        block = self.source / 'Logic/blocks/tile.json'
-        definition = json.loads(block.read_bytes())
-        definition['minecraft:block']['components']['minecraft:loot'] = 'loot_tables/tile.json'
-        block.write_text(json.dumps(definition), encoding='utf-8')
+        imports = ('import net.minecraft.core.Registry;\n'
+                   'import net.minecraft.core.registries.BuiltInRegistries;\n'
+                   'import net.minecraft.resources.Identifier;\n'
+                   'import net.minecraft.world.level.block.Block;\n')
+        registration = '        Registry.register(BuiltInRegistries.BLOCK, Identifier.parse("claylab:tile"), tile);\n'
+
+        def write_registrations(count):
+            java.write_text(imports + '\nclass Register {\n    static void register(Block tile) {\n'
+                            + registration * count + '    }\n}\n', encoding='utf-8')
+
+        write_registrations(1)
+        features = self.source / 'Logic/features'
+        features.mkdir()
+        ore = feature('ore', 'claylab:tile_ore', count=8, replace_rules=[
+            {'places_block': 'claylab:tile', 'may_replace': ['minecraft:stone']}])
+        (features / 'tile_ore.json').write_text(json.dumps(ore), encoding='utf-8')
+        scatter_tile = scatter('claylab:scatter_tile', 'claylab:tile_ore', 1)
+        (features / 'scatter_tile.json').write_text(json.dumps(scatter_tile), encoding='utf-8')
         loot = self.source / 'Logic/loot_tables/tile.json'
         loot.parent.mkdir()
-        loot.write_text('{"pools":[{"rolls":1,"entries":[{"type":"item","name":"claylab:chip"}]}]}',
+        loot.write_text('{"pools":[{"rolls":1,"entries":[{"type":"item","name":"claylab:tile"}]}]}',
                         encoding='utf-8')
         before = self.snapshot()
         comparison = self.report('compare-project', self.source, self.host, '--details')
         self.assertEqual(comparison, self.report('compare-project', self.source, self.host, '--details'))
-        chip, = comparison['existing_keys']
+        tile, = comparison['existing_keys']
         observed = {row['key']: row for row in comparison['observations']}
-        self.assertEqual((observed[chip]['id'], observed[chip]['status'], observed[chip]['verification']),
-                         ('claylab:chip', 'apparent_registration', 'not_run'))
+        self.assertEqual((observed[tile]['id'], observed[tile]['status'], observed[tile]['verification']),
+                         ('claylab:tile', 'apparent_registration', 'not_run'))
+        by_path = {row['path']: key for key, row in observed.items()}
+        ore_key, scatter_key, loot_key, chip_key = (by_path[path] for path in (
+            'features/tile_ore.json', 'features/scatter_tile.json', 'loot_tables/tile.json',
+            'items/minerals/chip.json'))
         compact_compare = self.report('compare-project', self.source, self.host)
         self.assertIn('observations', compact_compare['omitted'])
         self.assertNotIn('observations', compact_compare)
         self.assertIn('Unobserved does not mean absent', compact_compare['scan_limits'])
-        comparison_items = self.report('compare-project', self.source, self.host, '--details', '--family', 'item')
-        self.assertEqual(comparison_items['observations'], [observed[chip]])
+        comparison_blocks = self.report('compare-project', self.source, self.host, '--details', '--family', 'block')
+        self.assertEqual(comparison_blocks['observations'], [observed[tile]])
         self.assertEqual(self.snapshot(), before)
 
         baseline = self.report('plan-port', self.source, '--details', '--priority', 'lexical')
         compact_plan = self.report('plan-port', self.source)
         self.assertIn('constraints', compact_plan['omitted'])
         self.assertTrue(compact_plan['limitations'])
-        deps = [edge for edge in baseline['constraints']['implementation'] if edge['prerequisite'] == chip]
-        self.assertTrue(deps)
+        chain = [(tile, ore_key), (ore_key, scatter_key)]
+        implementation = baseline['constraints']['implementation']
+        deps = [edge for edge in implementation if edge['prerequisite'] == tile]
+        self.assertLessEqual(set(chain), {(edge['prerequisite'], edge['dependent']) for edge in implementation})
+        affected_edges = set(chain) | {(tile, edge['dependent']) for edge in deps}
+        validation = baseline['constraints']['validation']
+        self.assertTrue(any(edge['prerequisite'] == tile and edge['dependent'] == loot_key
+                            and edge['evidence']['field'] == 'pools[0].entries[0].name' for edge in validation))
         hosted = self.report('plan-port', self.source, '--project', self.host, '--details')
-        self.assertEqual(hosted['work'][chip]['action'], 'review_validate_existing')
+        self.assertEqual(hosted['work'][tile]['action'], 'review_validate_existing')
         self.assertEqual(hosted['constraints'], baseline['constraints'])
         wave = {key: index for index, row in enumerate(hosted['frontiers']) for key in row}
-        for edge in deps:
-            self.assertLess(wave[chip], wave[edge['dependent']])
+        for prerequisite, dependent in sorted(affected_edges):
+            self.assertLess(wave[prerequisite], wave[dependent])
         recipes = self.report('plan-port', self.source, '--project', self.host, '--details', '--family', 'recipe')
-        self.assertNotIn(chip, recipes['work'])
+        self.assertNotIn(tile, recipes['work'])
         self.assertTrue(set(recipes['work']))
         self.assertTrue(any(edge in recipes['constraints']['implementation'] for edge in deps))
         for index, row in enumerate(hosted['frontiers']):
             self.assertEqual(recipes['frontiers'][index], [key for key in row if key in recipes['work']])
         self.assertEqual(self.snapshot(), before)
 
-        java.write_text(java.read_text(encoding='utf-8') * 2, encoding='utf-8')
+        write_registrations(2)
         before = self.snapshot()
         comparison = self.report('compare-project', self.source, self.host, '--details')
-        self.assertEqual(comparison['conflict_keys'], [chip])
+        self.assertEqual(comparison['conflict_keys'], [tile])
         self.assertEqual(comparison['existing_keys'], [])
         conflicted = self.report('plan-port', self.source, '--project', self.host, '--details')
         self.assertEqual(conflicted, self.report('plan-port', self.source, '--project', self.host, '--details'))
         self.assertEqual(conflicted['constraints'], baseline['constraints'])
-        self.assertEqual(conflicted['work'][chip]['status'], baseline['work'][chip]['status'])
-        self.assertEqual(conflicted['work'][chip]['action'], 'resolve_project_conflict')
-        self.assertEqual(conflicted['held'][chip]['reason'], 'host_conflict')
+        self.assertEqual(conflicted['work'][tile]['status'], baseline['work'][tile]['status'])
+        self.assertEqual(conflicted['work'][tile]['action'], 'resolve_project_conflict')
+        self.assertEqual(conflicted['held'][tile]['reason'], 'host_conflict')
         scheduled = {key for row in conflicted['frontiers'] for key in row}
-        self.assertNotIn(chip, scheduled)
-        direct = {edge['dependent'] for edge in deps}
-        transitive = [edge for edge in baseline['constraints']['implementation']
-                      if edge['prerequisite'] in direct and edge['dependent'] not in direct]
-        self.assertTrue(transitive)
-        for edge in deps + transitive:
-            self.assertNotIn(edge['dependent'], scheduled)
-            self.assertIn(edge['prerequisite'], conflicted['held'][edge['dependent']]['waiting_on'])
+        self.assertNotIn(tile, scheduled)
+        self.assertIn(chip_key, scheduled)
+        self.assertIn(loot_key, scheduled)
+        for prerequisite, dependent in sorted(affected_edges):
+            self.assertNotIn(dependent, scheduled)
+            self.assertIn(prerequisite, conflicted['held'][dependent]['waiting_on'])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_plan_preserves_unresolved_requirements_and_filters_by_dependent(self):
+        source, _ = build_workflow(self.root / 'workflow')
+        before = self.snapshot()
+        inventory = self.report('inspect', source, '--unified', '--details')
+        plan = self.report('plan-port', source, '--details')
+        self.assertEqual(plan.get('requirements'), inventory['requirements'])
+        feature, = [node for node in inventory['nodes'] if node.get('id') == 'grove_circuit:missing']
+        requirement, = [row for row in plan['requirements'] if row.get('dependent') == feature['key']]
+        self.assertEqual(requirement, {
+            'dependent': feature['key'], 'target': 'grove_circuit:not_declared',
+            'families': ['world_feature'], 'resolution': 'missing', 'necessity': 'required',
+            'certainty': 'proven', 'phase': 'implementation',
+            'evidence': {'kind': 'source_reference', 'path': 'features/missing.json',
+                         'field': 'places_feature', 'value': 'grove_circuit:not_declared'},
+        })
+        self.assertEqual(plan['work'][feature['key']]['action'], 'resolve_blocker')
+        self.assertNotIn(feature['key'], {key for wave in plan['frontiers'] for key in wave})
+        for family in ('worldgen', 'item'):
+            with self.subTest(family=family):
+                filtered = self.report('plan-port', source, '--family', family, '--details')
+                expected = [row for row in inventory['requirements']
+                            if 'dependent' not in row or row['dependent'] in filtered['work']]
+                self.assertEqual(filtered['requirements'], expected)
+                self.assertEqual(requirement in expected, family == 'worldgen')
+                compact = self.report('plan-port', source, '--family', family)
+                self.assertNotIn('requirements', compact)
+                self.assertEqual(compact['omitted']['requirements'], len(expected))
+                counts = {status: sum(row['resolution'] == status for row in expected)
+                          for status in {row['resolution'] for row in expected}}
+                self.assertEqual(compact['summary']['requirements'], counts)
         self.assertEqual(self.snapshot(), before)
 
     def test_host_plan_opens_source_archive_once(self):
@@ -217,6 +273,25 @@ class PortCliTests(unittest.TestCase):
                 prog = help_usage.splitlines()[0].removeprefix('usage: ').split(' [-h]', 1)[0]
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (2, '', f'{help_usage}\n{prog}: error: {message}\n'))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_legacy_invalid_rotation_error_and_unified_help(self):
+        before = self.snapshot()
+        help_result = self.cli('inspect', '--help')
+        self.assertEqual((help_result.returncode, help_result.stderr), (0, ''))
+        usage = help_result.stdout.splitlines()[0]
+        prog = usage.removeprefix('usage: ').split(' [-h]', 1)[0]
+        expected_usage = f'usage: {prog} [-h] [--rotation {{0,90,180,270}}] input [--summary]'
+        self.assertEqual(usage, expected_usage)
+        self.assertIn('input --unified [--details] [--family FAMILY]', ' '.join(help_result.stdout.split()))
+        result = subprocess.run([sys.executable, '-B', '-m', 'bedrock_port', 'inspect', str(self.source),
+                                 '--rotation', '45'], capture_output=True)
+        # argparse changed how numeric choices are quoted in Python 3.13.
+        choice, choices = ('45', '0, 90, 180, 270') if sys.version_info < (3, 13) else (
+            "'45'", "'0', '90', '180', '270'")
+        expected = (f'{expected_usage}{os.linesep}{prog}: error: argument --rotation: '
+                    f'invalid choice: {choice} (choose from {choices}){os.linesep}').encode()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', expected))
         self.assertEqual(self.snapshot(), before)
 
     def test_legacy_rotation_and_summary_are_still_available(self):
