@@ -27,10 +27,17 @@ _ANIMATION_UNITS = {"axes": "Bedrock local space", "position": "model pixels (16
 
 def configure_export_commands(commands):
     for name, directory, description in (
-        ("export-models", "models/", "Supported modern box-UV cuboids; Java axes, model pixels and degrees."),
+        ("export-models", "models/",
+         "Supported 1.12.0, 1.16.0, 1.21.0 and 1.26.0 geometry: cuboids and single-axis planes with box or explicit "
+         "per-face UVs; Java axes, model pixels and degrees. Legacy geometry, meshes, and mirrored per-face UVs "
+         "are not exported."),
         ("export-animations", "animations/ and animation_controllers/",
-         "Supported numeric clips use Bedrock local axes, model pixels, degrees, scale multipliers and seconds. "
-         "MoLang and controller playback are not exported."),
+         "Supported 1.8.0, 1.10.0 or unversioned clips have constant or linear keyframed tracks in Bedrock local "
+         "axes, model pixels, degrees, scale multipliers and seconds. Transform components can be numbers or "
+         "tagged math.sin/math.cos waves of query.anim_time or query.life_time (also q.), with numeric frequency "
+         "factors, phase, amplitude and offset. Clip-time waves require positive declared or inferred duration. "
+         "Other MoLang, non-linear interpolation, custom timing, blending, events and controller playback "
+         "are not exported."),
     ):
         command = commands.add_parser(
             name, help=description,
@@ -54,7 +61,8 @@ def configure_export_commands(commands):
         if name == "export-animations":
             command.add_argument("--sample", action="append", default=[], metavar="SECONDS",
                                  help=f"include a local numeric pose at this time (repeatable; at most {_MAX_SAMPLES} "
-                                      "finite times in seconds; default: no samples)")
+                                      "finite times in seconds; default: no samples). For query.life_time, entity age "
+                                      "defaults to the same time clamped at zero, without clip wrapping or clamping.")
 
 
 def _safe_id(identifier):
@@ -165,7 +173,11 @@ def _artifact(data, identifier, units, times, limit):
         for index, time in enumerate(times):
             if index:
                 append([','])
-            append(encoder.iterencode({"time_seconds": time, "pose": sample_pose(data, time)}))
+            try:
+                pose = sample_pose(data, time, life_time_seconds=max(0.0, time))
+            except ValueError as exc:
+                raise InputError(str(exc)) from None
+            append(encoder.iterencode({"time_seconds": time, "pose": pose}))
         append([']'])
     append(['}\n'])
     return payload
@@ -199,7 +211,7 @@ def export_entities(source, output, *, models, identifiers=(), samples=()):
 
     selected, rejected, files = [], [], {}
     remaining = _MAX_JSON_MIB * 1024 * 1024
-    parse, units = (parse_geometry, _MODEL_UNITS) if models else (parse_animations, _ANIMATION_UNITS)
+    units = _MODEL_UNITS if models else _ANIMATION_UNITS
     for provenance, location, identifier, is_asset, singleton, reason in candidates:
         row = dict(provenance, entry=_short(location), id=_short(identifier))
         if is_asset and identifier is not None and not _safe_id(identifier):
@@ -208,7 +220,8 @@ def export_entities(source, output, *, models, identifiers=(), samples=()):
             reason = "conflicting export identifier"
         if reason is None:
             try:
-                data = parse(singleton)[identifier]
+                parsed = parse_geometry(singleton) if models else parse_animations(singleton, allow_time_expressions=True)
+                data = parsed[identifier]
             except ValueError as exc:
                 reason = str(exc)
         if reason is not None:

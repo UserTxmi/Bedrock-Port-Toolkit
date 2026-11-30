@@ -21,7 +21,7 @@ def models(*entries):
     return {"format_version": "1.12.0", "minecraft:geometry": list(entries)}
 
 
-class EntityExportTests(unittest.TestCase):
+class ExportFixture(unittest.TestCase):
     def setUp(self):
         scratch = TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -70,6 +70,8 @@ class EntityExportTests(unittest.TestCase):
         self.assertEqual(result.stdout, json.dumps(report, indent=2, sort_keys=True) + "\n")
         return report
 
+
+class EntityExportTests(ExportFixture):
     def test_model_selection_keeps_rejections_and_provenance(self):
         path = "models/entity/mixed.geo.json"
         doc = models(geometry("geometry.good"), geometry("geometry.other"),
@@ -138,7 +140,12 @@ class EntityExportTests(unittest.TestCase):
         asset = json.loads(files["animation.move.json"])
         self.assertEqual(asset["units"], {"axes": "Bedrock local space", "position": "model pixels (16 per block)",
                                           "rotation": "degrees", "scale": "multiplier", "time": "seconds"})
-        self.assertEqual(asset["data"]["duration_seconds"], 2)
+        expected_data = {"duration_seconds": 2.0, "loop": False, "bones": {"root": {"position": {
+            "interpolation": "linear", "keyframes": [
+                {"time_seconds": 0.0, "pre": [0.0, 2.0, 0.0], "post": [0.0, 2.0, 0.0]},
+                {"time_seconds": 2.0, "pre": [4.0, 6.0, 0.0], "post": [4.0, 6.0, 0.0]},
+            ]}}}}
+        self.assertEqual(asset["data"], expected_data)
         self.assertEqual(asset["samples"], [
             {"time_seconds": 1, "pose": {"root": {"position": [2, 4, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}},
             {"time_seconds": 3, "pose": {"root": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]}}},
@@ -146,7 +153,8 @@ class EntityExportTests(unittest.TestCase):
         other_output = self.root / "without-samples"
         report = self.cli("export-animations", output=other_output)
         self.assertEqual([row["id"] for row in report["selected"]], ["animation.move", "animation.other"])
-        self.assertNotIn("samples", json.loads((other_output / "animation.move.json").read_bytes()))
+        del asset["samples"]
+        self.assertEqual(json.loads((other_output / "animation.move.json").read_bytes()), asset)
 
     def test_limits_reject_requests_without_creating_artifacts(self):
         self.resources["animations/clip.json"] = {"animations": {"animation.good": {}}}
@@ -206,8 +214,13 @@ class EntityExportTests(unittest.TestCase):
 
     def test_help_distinguishes_exports_and_native_preview(self):
         for command, phrases in {
-            "export-models": ("new output directory", "model pixels", "--id", "16 MiB"),
-            "export-animations": ("Bedrock local", "--sample", "seconds", "32"),
+            "export-models": ("new output directory", "model pixels", "--id", "16 MiB",
+                              "1.12.0, 1.16.0, 1.21.0 and 1.26.0", "single-axis planes",
+                              "box or explicit per-face UVs"),
+            "export-animations": ("Bedrock local", "--sample", "seconds", "32", "1.8.0, 1.10.0 or unversioned",
+                                  "constant or linear keyframed tracks", "math.sin", "math.cos", "query.anim_time",
+                                  "query.life_time", "entity age defaults to the same time clamped at zero",
+                                  "without clip wrapping or clamping", "controller playback are not exported"),
             "generate-entity": ("preview", "--geometry", "--texture", "--clip"),
         }.items():
             with self.subTest(command=command):

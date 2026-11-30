@@ -15,7 +15,7 @@ from tests.test_entity_native import GEOMETRY_ID, TEXTURE, fixture
 
 
 CLIP_ID = "animation.probe.fold"
-VERSION_ERROR = 'format_version: expected "1.8.0"'
+VERSION_ERROR = 'format_version: expected "1.8.0" or "1.10.0"'
 ID_ERROR = "clip ID must be a nonempty animation.* identifier"
 
 

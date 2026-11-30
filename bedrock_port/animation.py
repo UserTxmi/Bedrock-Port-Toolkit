@@ -1,4 +1,4 @@
-"""Normalize bounded numeric Bedrock clips, without running MoLang or controllers.
+"""Normalize bounded Bedrock clips without a MoLang interpreter or controllers.
 
 Poses and tracks use source bone names and Bedrock-local position (model units),
 Euler rotation (degrees), and scale (multipliers). The renderer owns conversion
@@ -9,9 +9,11 @@ from bisect import bisect_right
 from math import isfinite
 import re
 
+from .animation_math import parse_wave, sample_wave
+
 
 _CHANNEL_DEFAULTS = {"position": 0, "rotation": 0, "scale": 1}
-_FORMAT_VERSION = "1.8.0"
+_FORMAT_VERSIONS = ("1.8.0", "1.10.0")
 _CLIP_ID = re.compile(r"animation\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*")
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 _TIMESTAMP = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -31,17 +33,26 @@ def _number(value, path):
     return float(value)
 
 
-def _vector(value, path, channel):
+def _vector(value, path, channel, clocks):
+    def component(value, path):
+        if clocks is not None and isinstance(value, str):
+            wave = parse_wave(value)
+            if wave is not None:
+                clocks.add(wave["clock"])
+                return wave
+        return _number(value, path)
+
     if isinstance(value, str) or (channel == "scale" and type(value) in (int, float)):
-        return [_number(value, path)] * 3
+        scalar = component(value, path) if channel == "scale" else _number(value, path)
+        return [scalar] * 3
     if not isinstance(value, list) or len(value) != 3:
         raise ValueError(f"{path}: expected a numeric three-component vector")
-    return [_number(component, f"{path}[{axis}]") for axis, component in enumerate(value)]
+    return [component(value, f"{path}[{axis}]") for axis, value in enumerate(value)]
 
 
-def _track(value, path, channel, duration):
+def _track(value, path, channel, duration, clocks):
     if not isinstance(value, dict):
-        return {"vector": _vector(value, path, channel)}
+        return {"vector": _vector(value, path, channel, clocks)}
     if not value:
         raise ValueError(f"{path}: expected a nonempty timestamp channel")
     frames = {}
@@ -64,24 +75,26 @@ def _track(value, path, channel, duration):
                 raise ValueError(f"{location}.lerp_mode: only linear interpolation is supported")
             if "pre" not in frame and "post" not in frame:
                 raise ValueError(f"{location}: keyframe requires pre or post")
-            pre = _vector(frame["pre"], f"{location}.pre", channel) if "pre" in frame else None
-            post = _vector(frame["post"], f"{location}.post", channel) if "post" in frame else pre
+            pre = _vector(frame["pre"], f"{location}.pre", channel, clocks) if "pre" in frame else None
+            post = _vector(frame["post"], f"{location}.post", channel, clocks) if "post" in frame else pre
             pre = pre if pre is not None else post
         else:
-            pre = post = _vector(frame, location, channel)
+            pre = post = _vector(frame, location, channel, clocks)
         frames[time] = {"time_seconds": time, "pre": pre.copy(), "post": post.copy()}
     return {"interpolation": "linear", "keyframes": [frames[time] for time in sorted(frames)]}
 
 
-def parse_animations(document: dict) -> dict[str, dict]:
+def parse_animations(document: dict, *, allow_time_expressions: bool = False) -> dict[str, dict]:
     """Return JSON-safe clips keyed by source ID, or raise a path-qualified ValueError.
 
     Each clip has duration_seconds, loop (false, true, or "hold_on_last_frame"),
     and bones. A bone's present channels each contain a constant vector or
     linear keyframes with time_seconds and incoming (pre) and outgoing (post)
     vectors. An omitted length is inferred from the last keyframe (or zero).
-    A declared format_version must be "1.8.0"; unversioned inputs still use
-    the same numeric subset. Clip IDs are dot-separated under animation.*.
+    The same bounded clip subset applies to 1.8.0, 1.10.0 and unversioned
+    inputs. Clip IDs are dot-separated under animation.*. Consumers that can
+    evaluate time expressions may opt in to tagged sinusoid components in
+    vectors. Existing numeric-only consumers use the default.
     """
     _object(document, "animation document")
     if "animation_controllers" in document:
@@ -89,8 +102,8 @@ def parse_animations(document: dict) -> dict[str, dict]:
     for field in document:
         if field not in {"format_version", "animations"}:
             raise ValueError(f"{field}: unsupported animation document field")
-    if document.get("format_version", _FORMAT_VERSION) != _FORMAT_VERSION:
-        raise ValueError(f'format_version: expected "{_FORMAT_VERSION}"')
+    if document.get("format_version", _FORMAT_VERSIONS[0]) not in _FORMAT_VERSIONS:
+        raise ValueError('format_version: expected "1.8.0" or "1.10.0"')
     clips = {}
     for clip_id, source in _object(document.get("animations"), "animations").items():
         if not isinstance(clip_id, str) or not _CLIP_ID.fullmatch(clip_id):
@@ -111,6 +124,7 @@ def parse_animations(document: dict) -> dict[str, dict]:
                 raise ValueError(f"{clip_id}.animation_length: expected nonnegative seconds")
         end = 0.0
         bones = {}
+        clocks = set() if allow_time_expressions else None
         bones_path = f"{clip_id}.bones"
         for bone, channels in _object(source.get("bones", {}), bones_path).items():
             if not isinstance(bone, str) or not bone:
@@ -120,50 +134,64 @@ def parse_animations(document: dict) -> dict[str, dict]:
             for channel, value in _object(channels, path).items():
                 if channel not in _CHANNEL_DEFAULTS:
                     raise ValueError(f"{path}.{channel}: unsupported transform channel")
-                track = _track(value, f"{path}.{channel}", channel, duration)
+                track = _track(value, f"{path}.{channel}", channel, duration, clocks)
                 if "keyframes" in track:
                     end = max(end, track["keyframes"][-1]["time_seconds"])
                 tracks[channel] = track
             bones[bone] = tracks
-        clips[clip_id] = {"duration_seconds": end if duration is None else duration, "loop": loop, "bones": bones}
+        duration = end if duration is None else duration
+        if clocks and "anim_time" in clocks and duration == 0:
+            raise ValueError(f"{clip_id}: anim_time expressions require a positive animation duration")
+        clips[clip_id] = {"duration_seconds": duration, "loop": loop, "bones": bones}
     return clips
 
 
-def _sample_track(track, time):
+def _sample_track(track, time, life_time_seconds):
+    def vector(values):
+        return [sample_wave(value, time, life_time_seconds) if isinstance(value, dict) else value for value in values]
+
     if "vector" in track:
-        return track["vector"].copy()
+        return vector(track["vector"])
     frames = track["keyframes"]
     index = bisect_right(frames, time, key=lambda frame: frame["time_seconds"])
     if index == 0:
-        return frames[0]["pre"].copy()
+        return vector(frames[0]["pre"])
     left = frames[index - 1]
     if index == len(frames) or time == left["time_seconds"]:
-        return left["post"].copy()
+        return vector(left["post"])
     right = frames[index]
     weight = (time - left["time_seconds"]) / (right["time_seconds"] - left["time_seconds"])
-    return [start + (end - start) * weight for start, end in zip(left["post"], right["pre"])]
+    return [start + (end - start) * weight for start, end in zip(vector(left["post"]), vector(right["pre"]))]
 
 
-def sample_pose(clip: dict, time_seconds: int | float) -> dict:
+def _finite_seconds(value):
+    try:
+        return type(value) in (int, float) and isfinite(value)
+    except OverflowError:
+        return False
+
+
+def sample_pose(clip: dict, time_seconds: int | float, *, life_time_seconds: int | float | None = None) -> dict:
     """Sample a normalized clip in seconds, returning fresh local transform lists.
 
     Negative time samples the start. Positive-duration repeat clips wrap at the
     end; held clips clamp. Play-once clips contribute through the end boundary
     and return the neutral pose thereafter. Zero-duration clips sample time 0.
+    Time expressions use this adjusted clip time or the independently supplied
+    nonnegative entity age. Both linear endpoints use the current clocks.
     """
-    try:
-        finite = type(time_seconds) in (int, float) and isfinite(time_seconds)
-    except OverflowError:
-        finite = False
-    if not finite:
+    if not _finite_seconds(time_seconds):
         raise ValueError("time_seconds: expected finite seconds")
+    if life_time_seconds is not None and (not _finite_seconds(life_time_seconds) or life_time_seconds < 0):
+        raise ValueError("life_time_seconds: expected finite nonnegative seconds")
     duration = clip["duration_seconds"]
     loop = clip["loop"]
     active = not (loop is False and duration > 0 and time_seconds > duration)
     time = max(0.0, float(time_seconds))
     time = time % duration if loop is True and duration else min(time, duration)
     return {
-        bone: {channel: _sample_track(tracks[channel], time) if active and channel in tracks else [default] * 3
+        bone: {channel: _sample_track(tracks[channel], time, life_time_seconds)
+               if active and channel in tracks else [default] * 3
                for channel, default in _CHANNEL_DEFAULTS.items()}
         for bone, tracks in clip["bones"].items()
     }
