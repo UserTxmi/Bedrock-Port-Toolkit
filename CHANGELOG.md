@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.1
+
+- Extend the static scanner to inspect nested template expressions and report
+  more API member and event evidence. The ES module linker reports exact
+  in-pack bindings, aliases, re-exports, and transitive evaluation evidence
+  separately; a resolved file or symbol is not proof of a closed graph.
+- Extend `generate-mechanic` to a supported local named startup function,
+  simple registry and component-ID aliases, and transitive same-pack
+  side-effect imports. Conditional, duplicate, ambiguous, and unresolved
+  registration paths do not establish eligibility. The native behavior is
+  still one supported food-completion status effect; no general native
+  `getComponent`, `getBlock`, or `spawnItem` mapping is added.
+- Add `export-callback` for a locally proven `onConsume` branch, with
+  `--source PACK_RELATIVE_PATH:LINE` when uniqueness cannot be proven. It
+  writes Java source and provenance, not a Fabric mod, original dispatch, a
+  translated mechanic, or a gameplay unlock. Full, partial, and incompatible
+  content remain distinct; artifact and runtime counts are separate.
+- Add a hosted Minecraft Java 26.3 GameTest gate for the original
+  [Moon Biscuit fixture](tests/callback_probe_assets/README.md) alongside
+  Star Cracker. It exercises the linked original-ID generated item; the
+  optional source adapter probe is a separate test-only control. Neither
+  fixture establishes private same-input coverage or general Bedrock parity.
+
 ## 0.7.0
 
 - Add `analyze-scripts` for static JSON inventory, dependency diagnostics, and

@@ -65,51 +65,102 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
 
-## Analyze scripts and generate a native mechanic
+## Analyze scripts, generate a native mechanic, or export a callback
 
-In v0.7.0, run these commands on the original unpacked add-on or `.mcaddon` /
-`.mcpack` archive. Add-on JavaScript is read statically, never executed.
+Run these opt-in commands on an unpacked add-on or `.mcaddon` / `.mcpack`
+archive. Add-on JavaScript is read statically, never executed. Use fresh
+output directories outside the input.
 
 ```sh
 python -B -m bedrock_port analyze-scripts INPUT > scripts.json
 python -B -m bedrock_port generate-mechanic INPUT NEW_OUTPUT_DIR --item namespace:item --component namespace:component
 python -B -m bedrock_port generate-mechanic INPUT NEW_PARTIAL_DIR --item namespace:item --component namespace:component --partial
+python -B -m bedrock_port export-callback INPUT NEW_DIR --item namespace:item --component namespace:component
+python -B -m bedrock_port export-callback INPUT NEW_DIR --item namespace:item --component namespace:component --source scripts/startup.js:12
 ```
 
-For automation, read `packs[].diagnostics` for source locations and suggested
-fixes, then `packs[].patterns[].selectors` for the exact item/component pair.
-`eligible` is a candidate, not a guarantee: generation validates the binding,
-food definition, effect operands, and output path before writing. A strict
-`module-closed` match accounts for that module only. A closed dependency graph
-also requires all reachable effects to be accounted for. Imports, API calls,
-events, string matches, and missing references in the inventory do not prove
-that content is independent. Standalone geometry bytes can be shown independent
-only with a genuinely closed graph covering all affecting packs; that proves
-nothing about rendering, gameplay, or whole-pack conversion. Existing conversion
-gates are unchanged.
+### Read the static report
 
-The native Minecraft Java 26.3 Fabric subset is a direct custom component on
-plain food under stable `@minecraft/server` 2.x. An inline startup registration
-handles `onConsume`: after a server player finishes eating, a valid-source
-branch applies one supported status effect with literal settings to the eater.
-An optional tag guard does not port the code that supplies the tag. If the
-branch is validated but other behavior is unknown, generation requires explicit
-`--partial` and writes a synthetic food carrier under a different registry ID.
-It does not bypass missing or invalid bindings or script-loading blockers.
-Always use a fresh output directory outside the input. The JSON on stdout and in
-`mechanic-report.json` gives the generated ID, source paths and hashes, pending
-behavior, and limitations. `complete` describes the supported mechanic only,
-not original visuals, acquisition, or whole-add-on behavior.
+In v0.7.1 the scanner inspects expressions in nested templates, distinguishes
+division after unambiguous calls or grouping from regex literals, and reports
+more API member accesses and event candidates. A script's `complete` flag
+means tokenization completed, not that all behavior was understood. Check
+`packs[].diagnostics` for gaps and source locations.
 
-Keep analysis counts, full and partial emissions, unlocked elements, functional
-entities, and in-game observations separate. Generation starts with
-`runtime_validation: not_run`. The [original Star Cracker probe](tests/mechanic_probe_assets/README.md)
-shows how to measure completion, cancellation, and ordinary-food controls on a
-native server; CI requires those GameTests with the warmed Gradle cache. This
-public fixture does not establish same-input coverage gains over v0.6.1 or
-in-game results on private add-ons. Keep private input and evidence out of the
-repository and hosted CI. Tag production, persistent state, indirect or dynamic
-scripts, and broader block, entity, and item mechanics remain future 0.7.x work.
+`packs[].scripts[].imports` separates file resolution, binding evidence, and
+linkage. The linker follows supported exact relative paths within the pack,
+including named, default and namespace imports, aliases, and re-exports.
+Resolving a symbol does not prove module evaluation or behavior; dynamic
+imports, import attributes, cross-pack scripts, cycles, ambiguous exports,
+and unproven initializers do not establish a closed graph.
+
+`packs[].patterns[].selectors` lists exact item/component pairs. `eligible`
+is a candidate, not a guarantee: generation still validates the binding, food
+definition, effect operands, and output path. A `module-closed` match covers
+only its module. Imports, calls, events, and literal matches do not prove
+content independence. A closed graph covering all affecting packs may prove
+standalone geometry bytes independent, not rendering or gameplay. Existing
+conversion gates are unchanged.
+
+### Generate a native mechanic
+
+The Minecraft Java 26.3 Fabric subset is a direct custom component on plain
+food under stable `@minecraft/server` 2.x. After a server player finishes
+eating, a supported `onConsume` branch applies one status effect with literal
+settings to the valid eater. The startup matcher accepts an inline callback
+or a supported local named startup function and traces simple `const` aliases
+for the component ID and registry receiver. The registration module can be
+reached through transitive static same-pack side-effect imports. Conditional,
+duplicate, or ambiguous registrations and unproven loading or bindings do
+not qualify for native generation.
+
+An optional tag guard does not port the tag producer. If the branch is proven
+but other behavior remains pending, `--partial` opts into a synthetic food
+carrier under a different registry ID; it does not bypass loading or binding
+blockers. Stdout and `mechanic-report.json` list the generated ID, source paths
+and hashes, pending behavior, and limitations. `complete` describes only the
+supported mechanic, not original visuals, acquisition, or whole-add-on parity.
+There are no new general native equivalences for `getComponent`, `getBlock`,
+or `spawnItem`. Arbitrary callbacks, tag production, persistent state, and
+broader block, entity, and item mechanics remain unported.
+
+### Export a callback for manual integration
+
+`export-callback` requires one original item definition, one valid direct
+binding to the exact custom component, a supported food definition and local
+`onConsume` body, and a stable `@minecraft/server` 2.x declaration. If local
+uniqueness cannot be proved, specify `--source PACK_RELATIVE_PATH:LINE`:
+name the `.js` or `.mjs` file relative to the item's pack and the one-based
+line where the registration call starts, not the handler or subscription line.
+The location must still uniquely match a locally proven body.
+
+The output is `ConsumptionCallback.java`, `ConsumptionProbeAdapter.java`, and
+`callback-report.json` (also reported on stdout). The Java implements the
+validated effect branch for a caller-supplied source, not the original item,
+registration, trigger, co-bindings, or tag production. A local export is not
+a Fabric project and does not show that the original callback ever runs. It
+reports `status: artifact-only`, `native_eligible: false`, and
+`runtime_validation: not_run`.
+
+### Validate and compare results
+
+When comparing v0.7.1 with v0.7.0 on the same inputs, count complete and
+incomplete scans, proven imports and registrations, and blockers by category
+separately from artifact-only exports, full and partial native emissions,
+unlocked elements, functional entities, and in-game observations. Generation
+starts with `runtime_validation: not_run`; a build alone does not change that.
+
+CI requires native server GameTests on original public fixtures:
+[Star Cracker](tests/mechanic_probe_assets/README.md) covers inline registration;
+[Moon Biscuit](tests/callback_probe_assets/README.md) covers named startup and
+transitive side-effect imports. The Moon Biscuit gate checks the generated
+original-ID item on completion, early release, and an ordinary-food control.
+The optional export probe uses a test adapter and synthetic carrier (and may
+seed a required tag). It tests the exported branch, not original dispatch,
+item behavior, or tag production. Do not count it as a native emission,
+unlock, or translated mechanic. Public fixture results do not establish
+Bedrock parity or private same-input coverage gains. Keep private inputs and
+evidence out of the repository and hosted CI.
 
 ## Export models and animations or generate an entity preview
 

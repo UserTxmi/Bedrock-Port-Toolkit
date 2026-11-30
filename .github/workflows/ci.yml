@@ -243,3 +243,23 @@ jobs:
             -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
             -Porg.gradle.java.installations.auto-detect=false build runGameTest
           python -B -m tests.mechanic_probe check "$scratch/server/results.xml"
+      - name: Verify auto-linked item consumption in the Minecraft server
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -eu
+          python -B -m unittest tests.test_callback_probe
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          python -B -m tests.callback_probe build "$scratch/input"
+          python -B -m bedrock_port analyze-scripts "$scratch/input" > "$scratch/analysis.json"
+          python -B -m bedrock_port generate-mechanic "$scratch/input" "$scratch/candidate" \
+            --item callback_probe:moon_biscuit --component callback_probe:after_biscuit \
+            > "$scratch/generation.json"
+          python -B -m tests.callback_probe prepare "$scratch/candidate" "$scratch/server"
+          export MECHANIC_PROBE_ASSETS="$scratch/server/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/server/project" \
+            -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.mechanic_probe check "$scratch/server/results.xml"
