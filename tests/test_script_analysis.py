@@ -1,4 +1,8 @@
 import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from dataclasses import asdict
 
@@ -35,7 +39,7 @@ class ScriptTokensTests(unittest.TestCase):
     def test_ambiguous_or_unhandled_source_is_not_resynchronized(self):
         cases = {
             'if (ready) /world.fake()/; world.say();': 'ambiguous-slash',
-            '`outer ${`inner ${world.fake()}`} tail`; world.say();': 'template-interpolation',
+            '`outer ${`inner ${world.fake()}`} tail; world.say();': 'unterminated-template',
             '/* world.fake()': 'unterminated-comment',
             '"world.fake()\nworld.say();': 'unterminated-string',
             'const re = /[world.fake()/; world.say();': 'unterminated-regex',
@@ -118,11 +122,59 @@ w.afterEvents.entityDie.subscribe(selectHandler());
         self.assertNotIn('example:a', [r.value for r in script.references])
 
     def test_partial_source_never_gets_direct_pattern_confidence(self):
-        script = analyze_script('main.js', "import { system } from '@minecraft/server'; system.run(f); `a${b}`;")
+        script = analyze_script('main.js', "import { system } from '@minecraft/server'; system.run(f); `a${b];")
         self.assertFalse(script.scan.complete)
         self.assertEqual([c.confidence for c in script.calls], ['candidate'])
-        self.assertEqual([d.code for d in script.diagnostics], ['template-interpolation'])
+        self.assertEqual([d.code for d in script.diagnostics], ['delimiter-mismatch'])
         self.assertFalse(script.independence_proven)
+
+    def test_large_module_is_inventoried_within_pack_budgets(self):
+        source = b'/*' + b' ' * (300 * 1024) + b'*/' + b'x;' * 9000 + b"import './next.js';"
+        files = {'main.js': source, 'next.js': b''}
+        graph = analyze_pack_scripts(files, ['main.js'])
+        self.assertEqual(graph.diagnostics, ())
+        self.assertEqual([(s.path, s.scan.complete) for s in graph.scripts], [('main.js', True), ('next.js', True)])
+        self.assertEqual([(m.status, m.target) for m in graph.scripts[0].modules], [('resolved', 'next.js')])
+        self.assertFalse(graph.independence_proven)
+
+    def test_public_report_inventories_template_code_but_does_not_prove_it(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            files = {
+                'manifest.json': json.dumps({
+                    'format_version': 2,
+                    'header': {'name': 'Template test', 'uuid': '10000000-0000-4000-8000-000000000001', 'version': [1, 0, 0]},
+                    'modules': [{'type': 'script', 'language': 'javascript', 'entry': 'main.js'}],
+                    'dependencies': [{'module_name': '@minecraft/server', 'version': '2.0.0'}],
+                }).encode(),
+                'main.js': (b"import { world } from '@minecraft/server';\r\n"
+                            b"const text = `world.fake() ${`nested ${import('./lazy.js')}`}\r\n"
+                            b"${ready && world.afterEvents.entityDie.subscribe(handler)}\r\n"
+                            b"${registry.registerCustomComponent('demo:possible', {})}`;\r\n"),
+            }
+            for name, raw in files.items():
+                (root / name).write_bytes(raw)
+            result = subprocess.run([sys.executable, '-B', '-m', 'bedrock_port', 'analyze-scripts', root],
+                                    capture_output=True, text=True, encoding='utf-8')
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, files)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            report = json.loads(result.stdout)
+            self.assertEqual(result.stdout, json.dumps(report, indent=2, sort_keys=True) + '\n')
+            pack, = report['packs']
+            script, = pack['scripts']
+            self.assertEqual((script['complete'], script['status']), (True, 'unknown'))
+            self.assertFalse(pack['independence_proven'])
+            self.assertFalse(pack['import_closure_complete'])
+            self.assertEqual([(m['kind'], m['specifier'], m['status'], m['span']['line']) for m in script['imports']], [
+                ('import', '@minecraft/server', 'bedrock', 1), ('dynamic-import', './lazy.js', 'dynamic', 2),
+            ])
+            self.assertEqual([(e['event'], e['handler'], e['span']['line']) for e in script['events']], [
+                ('entityDie', 'handler', 3),
+            ])
+            self.assertEqual([(a['component'], a['confidence'], a['span']['line']) for a in script['registration_attempts']], [
+                ('demo:possible', 'candidate', 4),
+            ])
+            self.assertEqual(pack['patterns'], [])
 
     def test_static_graph_only_visits_exact_in_pack_members(self):
         files = {
@@ -181,8 +233,9 @@ const x = { import(target) {} }; x.import('not-an-import');
         self.assertEqual((script.calls, script.events, script.diagnostics), ((), (), ()))
 
     def test_pack_aggregate_budgets_are_reported(self):
-        for limit, raw in [('pack-source-limit', b' ' * MAX_SOURCE_CHARS),
-                           ('pack-token-limit', b';' * MAX_TOKENS)]:
+        # Keep each member below its individual limit, so only the graph budget fires.
+        for limit, raw in [('pack-source-limit', b' ' * (MAX_SOURCE_CHARS // 2)),
+                           ('pack-token-limit', b';' * (MAX_TOKENS // 2))]:
             with self.subTest(limit=limit):
                 files = {f'm{i}.js': raw for i in range(9)}
                 graph = analyze_pack_scripts(files, files)

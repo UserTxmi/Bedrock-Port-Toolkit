@@ -26,7 +26,7 @@ ModuleStatus = Literal['bedrock', 'external', 'resolved', 'missing', 'unsafe', '
 
 MAX_MODULES = 256
 _MAX_PACK_BYTES = 2 * 1024 * 1024
-_MAX_PACK_TOKENS = 65_536
+_MAX_PACK_TOKENS = 393_216
 _BEDROCK = re.compile(r'@minecraft/[a-z][a-z0-9-]*')
 _CONTENT_ID = re.compile(r'[a-z0-9_][a-z0-9_.-]*:[a-z0-9_][a-z0-9_./-]*')
 _ROOTS = {'world', 'system'}
@@ -173,12 +173,15 @@ class _Structure:
         for i, token in enumerate(tokens):
             if not stack:
                 self.top_level.add(i)
-            if token.kind != 'punctuation':
-                continue
-            if token.text in {'(', '[', '{'}:
+            if token.kind in {'template-middle', 'template-tail'}:
+                stack.pop()
+            if token.kind in {'template-head', 'template-middle'}:
                 stack.append(i)
-            elif token.text in {')', ']', '}'}:
-                self.closing[stack.pop()] = i
+            elif token.kind == 'punctuation':
+                if token.text in {'(', '[', '{'}:
+                    stack.append(i)
+                elif token.text in {')', ']', '}'}:
+                    self.closing[stack.pop()] = i
 
     def at(self, i: int) -> Token | None:
         return self.tokens[i] if 0 <= i < len(self.tokens) else None

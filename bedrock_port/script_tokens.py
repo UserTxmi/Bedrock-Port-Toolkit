@@ -9,11 +9,13 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
-MAX_SOURCE_CHARS = 256 * 1024
-MAX_TOKENS = 16_384
+# Bound inventory of bundled scripts as well as small authored modules.
+MAX_SOURCE_CHARS = 1536 * 1024
+MAX_TOKENS = 327_680
 MAX_NESTING = 128
 
-TokenKind = Literal['identifier', 'number', 'string', 'template', 'regex', 'punctuation']
+TokenKind = Literal['identifier', 'number', 'string', 'template', 'template-head',
+                    'template-middle', 'template-tail', 'regex', 'punctuation']
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,10 +77,27 @@ _PUNCTUATION = re.compile('|'.join(map(re.escape, _OPERATORS + ['{', '}', '[', '
 _REGEX_AFTER_OPERATOR = frozenset(_OPERATORS) - {'++', '--', '...'}
 _REGEX_AFTER_WORD = frozenset('return throw case delete void typeof new in instanceof yield await else do'.split())
 _AMBIGUOUS_WORD = frozenset('break continue debugger of'.split())
+_CONTROL_HEAD = frozenset('if for while with switch catch await'.split())
 _PAIRS = {'(': ')', '[': ']', '{': '}'}
 
 
-def _slash_goal(tokens: list[Token], crossed_line: bool) -> Literal['regex', 'division', 'ambiguous']:
+def _expression_paren(tokens: list[Token]) -> bool:
+    if not tokens:
+        return False
+    prev = tokens[-1]
+    if prev.kind == 'identifier':
+        # `for await (...)` is a control head, while `obj.if(...)` is a
+        # call. A function/method parameter list cannot legally precede slash.
+        return prev.text not in _CONTROL_HEAD or len(tokens) > 1 and tokens[-2].text in {'.', '?.'}
+    # A bracketed member call or grouping in an operand position cannot be
+    # a control head. Keep unsupported positions (e.g. after `}`) ambiguous.
+    return (prev.kind in {'template-head', 'template-middle'} or
+            prev.kind == 'punctuation' and (prev.text in _REGEX_AFTER_OPERATOR or
+                                           prev.text in {'(', '[', ']', '/', '/='}))
+
+
+def _slash_goal(tokens: list[Token], crossed_line: bool,
+                closed_expression: bool) -> Literal['regex', 'division', 'ambiguous']:
     if not tokens:
         return 'regex'
     prev = tokens[-1]
@@ -90,35 +109,33 @@ def _slash_goal(tokens: list[Token], crossed_line: bool) -> Literal['regex', 'di
             return 'regex'
         if not property_name and prev.text in _AMBIGUOUS_WORD:
             return 'ambiguous'
+    if prev.kind in {'template-head', 'template-middle'}:
+        return 'regex'
     if prev.kind == 'punctuation':
         if prev.text in _REGEX_AFTER_OPERATOR or prev.text in {'(', '[', '{', ';', '/', '/='}:
             return 'regex'
-        if prev.text != ']':
-            # Distinguishing e.g. `if (x) /re/` from `f(x) / n` needs a parser.
+        if prev.text != ']' and not (prev.text == ')' and closed_expression):
             return 'ambiguous'
     # ASI can change the lexical goal after e.g. a declaration or module specifier.
     return 'ambiguous' if crossed_line else 'division'
 
 
-def _quoted(source: str, start: int) -> tuple[int, str | None]:
-    quote = source[start]
+def _quoted(source: str, start: int, quote: str) -> tuple[int, bool, str | None]:
     cursor = start + 1
     while cursor < len(source):
         char = source[cursor]
         if char == quote:
-            return cursor + 1, None
+            return cursor + 1, False, None
         if char == '\\':
-            cursor += 2
-            if source[cursor - 1:cursor + 1] == '\r\n':
-                cursor += 1
+            cursor += 3 if source.startswith('\r\n', cursor + 1) else 2
             continue
         if quote == '`':
             if source.startswith('${', cursor):
-                return cursor + 2, 'template-interpolation'
+                return cursor + 2, True, None
         elif char in _LINE:
             break
         cursor += 1
-    return min(cursor, len(source)), 'unterminated-template' if quote == '`' else 'unterminated-string'
+    return min(cursor, len(source)), False, 'unterminated-template' if quote == '`' else 'unterminated-string'
 
 
 def _regex(source: str, start: int) -> tuple[int, bool]:
@@ -141,10 +158,10 @@ def _regex(source: str, start: int) -> tuple[int, bool]:
             in_class = False
         elif char == '/' and not in_class:
             flags = _FLAGS.match(source, cursor + 1)
-            # Unicode set mode permits nested bracket classes, whose slash
-            # boundaries cannot be recovered from a traditional class scan.
-            # An early slash could be inside the outer class, so don't guess.
-            return flags.end(), not nested_class
+            # In ordinary classes an inner '[' is literal. Set mode can nest
+            # classes, but requires escaping '/' inside them, so an unescaped
+            # slash cannot be a later v-mode match with this slash in a set.
+            return flags.end(), not (nested_class and 'v' in flags.group())
         cursor += 1
     return cursor, False
 
@@ -152,13 +169,16 @@ def _regex(source: str, start: int) -> tuple[int, bool]:
 def scan_script(source: str) -> ScriptScan:
     """Scan a JS subset; stop at the first lexical, delimiter or budget uncertainty.
 
-    Comments are trivia; strings, unsubstituted templates and regex literals stay
-    opaque. A failed scan exposes only a prefix for diagnostic/inventory use.
+    Comments are trivia. Strings, regex literals and the raw parts of templates
+    stay opaque; substitution expressions are ordinary visible tokens between
+    template chunks. A failed scan exposes only a prefix for inventory use.
     """
     tokens: list[Token] = []
-    delimiters: list[Token] = []
+    # Opening spelling, span, and (only for '(') whether this is an expression.
+    delimiters: list[tuple[str, Span, bool]] = []
     cursor = line_start = 0
     line = token_end_line = 1
+    closed_expression = False
 
     def failed(code: str, message: str, span: Span) -> ScriptScan:
         return ScriptScan(tuple(tokens), (ScanDiagnostic(code, message, span),))
@@ -197,15 +217,20 @@ def scan_script(source: str) -> ScriptScan:
         if len(tokens) == MAX_TOKENS:
             return failed('token-limit', f'Script exceeds {MAX_TOKENS} tokens; split or review it manually.', here(cursor + 1))
         kind: TokenKind = 'punctuation'
-        if char in "'\"`":
-            kind = 'template' if char == '`' else 'string'
-            end, error = _quoted(source, cursor)
+        continuing = char == '}' and bool(delimiters) and delimiters[-1][0] == '${'
+        if char in "'\"`" or continuing:
+            end, substitution, error = _quoted(source, cursor, '`' if continuing else char)
             if error:
-                message = ('Review template substitutions manually; their embedded code is not scanned.'
-                           if error == 'template-interpolation' else 'Close the literal before analyzing this script.')
-                return failed(error, message, here(end))
+                return failed(error, 'Close the literal before analyzing this script.', here(end))
+            if continuing:
+                delimiters.pop()
+                kind = 'template-middle' if substitution else 'template-tail'
+            elif char == '`':
+                kind = 'template-head' if substitution else 'template'
+            else:
+                kind = 'string'
         elif char == '/':
-            goal = _slash_goal(tokens, line != token_end_line)
+            goal = _slash_goal(tokens, line != token_end_line, closed_expression)
             if goal == 'ambiguous':
                 return failed('ambiguous-slash', 'Review this slash manually; it may start a regex or a division.', here(cursor + 1))
             if goal == 'regex':
@@ -228,18 +253,22 @@ def scan_script(source: str) -> ScriptScan:
         else:
             return failed('unsupported-character', 'Review the unsupported character or escaped identifier.', here(cursor + 1))
         token = Token(kind, source[cursor:end], here(end))
+        closed_expression = False
+        if kind in {'template-head', 'template-middle'} or (kind == 'punctuation' and token.text in _PAIRS):
+            if len(delimiters) == MAX_NESTING:
+                return failed('nesting-limit', f'Delimiter nesting exceeds {MAX_NESTING}; simplify or review manually.', token.span)
         if kind == 'punctuation':
             if token.text in _PAIRS:
-                if len(delimiters) == MAX_NESTING:
-                    return failed('nesting-limit', f'Delimiter nesting exceeds {MAX_NESTING}; simplify or review manually.', token.span)
-                delimiters.append(token)
+                delimiters.append((token.text, token.span, token.text == '(' and _expression_paren(tokens)))
             elif token.text in ')]}':
-                if not delimiters or _PAIRS[delimiters[-1].text] != token.text:
+                if not delimiters or _PAIRS.get(delimiters[-1][0]) != token.text:
                     return failed('delimiter-mismatch', 'Check this closing delimiter and its opening delimiter.', token.span)
-                delimiters.pop()
+                _, _, closed_expression = delimiters.pop()
         tokens.append(token)
         advance(end)
         token_end_line = line
+        if kind in {'template-head', 'template-middle'}:
+            delimiters.append(('${', Span(end - 2, end, line, end - line_start - 1), False))
     if delimiters:
-        return failed('unclosed-delimiter', 'Close this opening delimiter before matching the script.', delimiters[-1].span)
+        return failed('unclosed-delimiter', 'Close this opening delimiter before matching the script.', delimiters[-1][1])
     return ScriptScan(tuple(tokens), ())
