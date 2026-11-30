@@ -136,6 +136,31 @@ class ScriptPatternTests(unittest.TestCase):
                 self.assertTrue(diagnostic['code'])
                 self.assertIn('start', diagnostic['span'])
 
+    def test_named_startup_and_const_aliases_preserve_branch_and_spans(self):
+        registration = REGISTRATION.replace("itemComponentRegistry.registerCustomComponent('demo:meal'",
+                                             'registry.registerCustomComponent(component')
+        source = '\n'.join((IMPORT, "const component = 'demo:meal';", 'function start(payload) {',
+                            'const registry = payload.itemComponentRegistry;', registration, '}',
+                            'system.beforeEvents.startup.subscribe(start);'))
+        result = self.recognize(source)
+        self.assertTrue(result['closed'])
+        self.assertEqual(result['diagnostics'], [])
+        expected, = self.recognize(SOURCE)['patterns']
+        pattern, = result['patterns']
+        self.assertEqual({k: v for k, v in pattern.items() if k != 'spans'},
+                         {k: v for k, v in expected.items() if k != 'spans'})
+        span = pattern['spans']['registration']
+        self.assertEqual((span['line'], span['column'], source[span['start']:span['end']]), (5, 1, registration))
+        for changed in [source.replace('const component', 'let component'),
+                        source.replace('const registry', 'const component'),
+                        source.replace('subscribe(start)', 'subscribe(payload => start(payload))')]:
+            rejected = self.recognize(changed)
+            self.assertFalse(rejected['closed'])
+            self.assertEqual(rejected['patterns'], [])
+            diagnostic, = rejected['diagnostics']
+            self.assertEqual(diagnostic['span']['line'], 2 if 'let component' in changed else
+                             4 if 'const component = payload' in changed else 14)
+
     def test_utf8_and_literal_matching_do_not_depend_on_comments_or_quote_style(self):
         source = SOURCE.replace('system }', 'system as api, }').replace('system.before', 'api /* ignored */ .before')
         source = source.replace("'minecraft:slowness'", '"slowness"').replace('7 * 20', '140')

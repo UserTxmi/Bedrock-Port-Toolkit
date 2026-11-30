@@ -3,10 +3,7 @@ from dataclasses import asdict, dataclass
 import re
 from typing import Literal, Never, TypedDict
 
-from .script_tokens import MAX_SOURCE_CHARS, Span, Token, scan_script
-
-_SERVER = '@minecraft/server'
-_BINDING = re.compile(r'[a-z][a-z0-9_]*:[a-z0-9_][a-z0-9_./-]*')
+from .script_tokens import Span, Token
 _TAG = re.compile(r'[A-Za-z0-9_:.+-]{1,255}')
 _UINT = re.compile(r'0|[1-9][0-9]{0,7}')
 # Identity mappings only; a syntactically valid resource key is not evidence.
@@ -116,33 +113,6 @@ class _Matcher:
         return int(value)
 
 
-def _imports(m: _Matcher) -> tuple[str, Span, list[dict]]:
-    system, server_span = None, None
-    diagnostics = []
-    while m.peek() == 'import':
-        start = m.index
-        m.exact('import')
-        if m.accept('{'):
-            if system is not None:
-                m.fail('Only one named server import is supported.')
-            m.exact('system')
-            system = m.binding() if m.accept('as') else 'system'
-            m.accept(',')
-            m.exact('}', 'from')
-            if m.string() != _SERVER:
-                m.fail('The system binding must come from @minecraft/server.', 'unverified-server-import')
-            m.exact(';')
-            server_span = m.span(start)
-        else:
-            specifier = m.string()
-            m.exact(';')
-            diagnostics.append({'code': 'unresolved-import', 'span': asdict(m.span(start)),
-                                'message': f'Side-effect import {specifier!r} is outside this module proof.'})
-    if system is None or server_span is None:
-        m.fail('Expected a named @minecraft/server system import.', 'missing-server-import')
-    return system, server_span, diagnostics
-
-
 def _effect(m: _Matcher, source: str) -> tuple[EffectAction, Span]:
     start = m.index
     m.exact(source, '.', 'addEffect', '(')
@@ -174,29 +144,7 @@ def _tag(m: _Matcher, source: str) -> str:
     return tag
 
 
-def _registry(m: _Matcher) -> tuple[str, ...]:
-    parenthesized = m.accept('(')
-    if parenthesized and m.accept('{'):
-        m.exact('itemComponentRegistry', '}')
-        registry = ('itemComponentRegistry',)
-    else:
-        registry = (m.binding(), '.', 'itemComponentRegistry')
-    if parenthesized:
-        m.exact(')')
-    parameter_line = m.tokens[m.index - 1].span.line
-    if m.peek() == '=>' and m.tokens[m.index].span.line != parameter_line:
-        m.fail('Arrow parameters must not be separated from => by a line terminator.')
-    m.exact('=>', '{')
-    return registry
-
-
-def _registration(m: _Matcher, registry: tuple[str, ...], import_span: Span) -> _ConsumePattern:
-    start = m.index
-    m.exact(*registry, '.', 'registerCustomComponent', '(')
-    component = m.string()
-    if not _BINDING.fullmatch(component) or len(component) > 255 or component.partition(':')[0] == 'minecraft':
-        m.fail('Expected a bounded custom component ID.', 'invalid-component-id')
-    m.exact(',', '{')
+def _consume(m: _Matcher, component: str) -> _ConsumePattern:
     handler = m.index
     m.exact('onConsume', '(')
     event = m.binding()
@@ -223,8 +171,6 @@ def _registration(m: _Matcher, registry: tuple[str, ...], import_span: Span) -> 
         m.exact('}')
     m.exact('}')
     handler_span = m.span(handler)
-    m.accept(',')
-    m.exact('}', ')', ';')
     guards: list[ValidGuard | TagGuard] = [{'op': 'source_valid'}]
     dependencies: list[Dependency] = [
         {'kind': 'registration', 'id': component, 'status': 'proven'},
@@ -234,9 +180,7 @@ def _registration(m: _Matcher, registry: tuple[str, ...], import_span: Span) -> 
     if tag is not None:
         guards.append({'op': 'source_has_tag', 'tag': tag})
         dependencies.append({'kind': 'tag', 'id': tag, 'status': 'unresolved'})
-    return _ConsumePattern(component, guards, action, dependencies, {
-        'import': import_span, 'registration': m.span(start), 'handler': handler_span, 'action': action_span,
-    })
+    return _ConsumePattern(component, guards, action, dependencies, {'handler': handler_span, 'action': action_span})
 
 
 def recognize_script(path: str, raw: str | bytes) -> dict:
@@ -247,48 +191,31 @@ def recognize_script(path: str, raw: str | bytes) -> dict:
     affect it. Neither result verifies a BP item binding, platform API version,
     other writers, or tag reachability. Spans use half-open decoded text offsets.
     """
+    from .script_registration import _inspect_module
+
+    module = _inspect_module(raw)
     result = {'path': path, 'closed': False, 'patterns': [], 'diagnostics': []}
-    if isinstance(raw, bytes):
-        if len(raw) > MAX_SOURCE_CHARS * 4:
-            result['diagnostics'] = [{'code': 'source-limit', 'message': 'Script exceeds the scanner budget.',
-                                      'span': asdict(Span(0, 0, 1, 1))}]
-            return result
-        try:
-            raw = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            result['diagnostics'] = [{'code': 'invalid-utf8', 'message': 'Script is not valid UTF-8.',
-                                      'span': asdict(Span(0, 0, 1, 1))}]
-            return result
-    scan = scan_script(raw)
-    if not scan.complete:
-        result['diagnostics'] = [asdict(d) for d in scan.diagnostics]
+    if module.failure is not None:
+        result['diagnostics'] = [asdict(module.failure)]
         return result
-    last = scan.tokens[-1].span if scan.tokens else Span(0, 0, 1, 1)
-    matcher = _Matcher(scan.tokens, Span(last.end, last.end, last.line, last.column + last.end - last.start))
-    try:
-        system, import_span, diagnostics = _imports(matcher)
-        startup = matcher.index
-        matcher.exact(system, '.', 'beforeEvents', '.', 'startup', '.', 'subscribe', '(')
-        registry = _registry(matcher)
-        if matcher.peek() == '}':
-            matcher.fail('Startup must contain at least one supported registration.')
-        patterns, seen = [], set()
-        while matcher.peek() != '}':
-            pattern = _registration(matcher, registry, import_span)
-            if pattern.component_id in seen:
-                raise _Mismatch('duplicate-registration', 'Component is registered more than once.',
-                                pattern.spans['registration'])
-            seen.add(pattern.component_id)
-            patterns.append(pattern)
-        matcher.exact('}', ')', ';')
-        startup_span = matcher.span(startup)
-        if matcher.peek() is not None:
-            matcher.fail('Unaccounted source follows the startup subscription.')
-    except _Mismatch as err:
-        result['diagnostics'] = [asdict(err)]
+    seen, patterns = set(), []
+    for site in module.sites:
+        if site.conditional:
+            problem = _Mismatch('conditional-registration', 'Startup registration is conditional.', site.span)
+        elif site.component in seen:
+            problem = _Mismatch('duplicate-registration', 'Component is registered more than once.', site.span)
+        else:
+            patterns.append(site.pattern)
+            seen.add(site.component)
+            continue
+        result['diagnostics'] = [asdict(problem)]
         return result
+    if not patterns:
+        result['diagnostics'] = [asdict(_Mismatch('missing-registration', 'Expected a supported startup registration.', module.end))]
+        return result
+    diagnostics = [asdict(_Mismatch('unresolved-import', f'Side-effect import {name!r} is outside this module proof.', span))
+                   for name, span in module.imports]
     for pattern in patterns:
-        pattern.spans['startup'] = startup_span
         if diagnostics:
             pattern.status = 'local-partial'
     result.update(closed=not diagnostics, patterns=[asdict(p) for p in patterns], diagnostics=diagnostics)
