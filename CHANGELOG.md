@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.0
+
+- Add `analyze-scripts` for static JSON inventory, dependency diagnostics, and
+  exact item/component selectors. A strict match in one module does not prove
+  that the whole dependency graph is closed or that other content is independent.
+- Add `generate-mechanic` for a validated food-completion status effect on
+  Minecraft Java 26.3 with Fabric. Opt-in `--partial` isolates a supported branch
+  on a synthetic item and reports unresolved behavior; it does not port that
+  behavior or remove existing conversion gates.
+- Add an offline CI gate using the warmed Gradle home and the original
+  [Star Cracker fixture](tests/mechanic_probe_assets/README.md). It requires three
+  passing native GameTests: completion, cancellation, and ordinary food. This
+  is not a same-input comparison with v0.6.1 on private add-ons or proof of
+  runtime behavior for those add-ons.
+- Tag production, persistent state, and broader block, entity, and item
+  mechanics remain future 0.7.x work. Issues #4 and #9 remain pending.
+
 ## 0.6.1
 
 - `generate-mob` now resolves default geometry and PNG bindings from the linked

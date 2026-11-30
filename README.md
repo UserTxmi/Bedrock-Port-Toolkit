@@ -35,8 +35,9 @@ a plain `"2.0.0"` matches `[2, 0, 0]`, while prerelease and build metadata
 are retained and must also match. The inventory reports a version vector
 when possible and otherwise reports the full SemVer string. This is manifest
 reading for inventory and planning, not a Bedrock manifest validator or a
-conversion of custom pack settings. Script modules and script API dependencies
-are reported but not converted.
+conversion of custom pack settings. `inspect` and `convert` report script
+modules and Script API dependencies; they do not translate them. Use the
+opt-in commands below for script analysis and supported mechanics.
 
 `inspect` and `convert` share a fixed limit of 65,536 entries per input,
 including directories and members of nested `.mcpack` archives. Size limits
@@ -63,6 +64,52 @@ crafting and regular furnace smelting; and simple block loot with item drops.
 - Block loot supports fixed or ranged pool rolls, weighted item entries, and
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
+
+## Analyze scripts and generate a native mechanic
+
+In v0.7.0, run these commands on the original unpacked add-on or `.mcaddon` /
+`.mcpack` archive. Add-on JavaScript is read statically, never executed.
+
+```sh
+python -B -m bedrock_port analyze-scripts INPUT > scripts.json
+python -B -m bedrock_port generate-mechanic INPUT NEW_OUTPUT_DIR --item namespace:item --component namespace:component
+python -B -m bedrock_port generate-mechanic INPUT NEW_PARTIAL_DIR --item namespace:item --component namespace:component --partial
+```
+
+For automation, read `packs[].diagnostics` for source locations and suggested
+fixes, then `packs[].patterns[].selectors` for the exact item/component pair.
+`eligible` is a candidate, not a guarantee: generation validates the binding,
+food definition, effect operands, and output path before writing. A strict
+`module-closed` match accounts for that module only. A closed dependency graph
+also requires all reachable effects to be accounted for. Imports, API calls,
+events, string matches, and missing references in the inventory do not prove
+that content is independent. Standalone geometry bytes can be shown independent
+only with a genuinely closed graph covering all affecting packs; that proves
+nothing about rendering, gameplay, or whole-pack conversion. Existing conversion
+gates are unchanged.
+
+The native Minecraft Java 26.3 Fabric subset is a direct custom component on
+plain food under stable `@minecraft/server` 2.x. An inline startup registration
+handles `onConsume`: after a server player finishes eating, a valid-source
+branch applies one supported status effect with literal settings to the eater.
+An optional tag guard does not port the code that supplies the tag. If the
+branch is validated but other behavior is unknown, generation requires explicit
+`--partial` and writes a synthetic food carrier under a different registry ID.
+It does not bypass missing or invalid bindings or script-loading blockers.
+Always use a fresh output directory outside the input. The JSON on stdout and in
+`mechanic-report.json` gives the generated ID, source paths and hashes, pending
+behavior, and limitations. `complete` describes the supported mechanic only,
+not original visuals, acquisition, or whole-add-on behavior.
+
+Keep analysis counts, full and partial emissions, unlocked elements, functional
+entities, and in-game observations separate. Generation starts with
+`runtime_validation: not_run`. The [original Star Cracker probe](tests/mechanic_probe_assets/README.md)
+shows how to measure completion, cancellation, and ordinary-food controls on a
+native server; CI requires those GameTests with the warmed Gradle cache. This
+public fixture does not establish same-input coverage gains over v0.6.1 or
+in-game results on private add-ons. Keep private input and evidence out of the
+repository and hosted CI. Tag production, persistent state, indirect or dynamic
+scripts, and broader block, entity, and item mechanics remain future 0.7.x work.
 
 ## Export models and animations or generate an entity preview
 
@@ -202,8 +249,8 @@ consumption, or a right-click interaction. General family filters, neutral
 retaliation logic, ranged attacks, aquatic or aerial navigation, natural spawn
 rules, direct interactions, nonempty component groups and entity events, and
 scripts are not translated. The generated mob is summonable, not naturally
-spawned. Issues #4 and #9 remain pending; script translation and complex
-mechanics are deferred to v0.7.0.
+spawned. Issues #4 and #9 remain pending; the v0.7.0 mechanic generator is
+separate and does not extend `generate-mob`.
 
 ### Validate the Hinge behavior fixture
 
