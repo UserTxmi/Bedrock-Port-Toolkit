@@ -82,12 +82,28 @@ def main(argv=None):
     mechanic.add_argument("--item", required=True, metavar="ID", help="exact bound item identifier")
     mechanic.add_argument("--component", required=True, metavar="ID", help="exact custom component identifier")
     mechanic.add_argument("--partial", action="store_true", help="opt in to emitting only the isolated branch")
+    callback = commands.add_parser(
+        "export-callback", help="export a locally proven consumption body as Java source only",
+        description="Export source and diagnostics for manual integration, not a Fabric mod or native eligibility. "
+                    "No JavaScript is executed. A fresh output directory is required.",
+        allow_abbrev=False,
+    )
+    callback.add_argument("input", help="original directory or ZIP-based Bedrock archive")
+    callback.add_argument("output", help="new directory for Java source and provenance")
+    callback.add_argument("--item", required=True, metavar="ID", help="exact item identifier in the original pack")
+    callback.add_argument("--component", required=True, metavar="ID", help="exact direct custom component identifier")
+    callback.add_argument("--source", metavar="PACK_RELATIVE_PATH:LINE",
+                          help="exact pack-relative script path and registration start line when local uniqueness is unproved")
     args = parser.parse_args(argv)
     try:
         if args.command == "analyze-scripts":
             from .script_report import inspect_script_pack
 
             report = inspect_script_pack(args.input)
+        elif args.command == "export-callback":
+            from .script_callback import export_callback
+
+            report = export_callback(args.input, args.output, args.item, args.component, args.source)
         elif args.command == "generate-mechanic":
             from .script_native import generate_mechanic
 
