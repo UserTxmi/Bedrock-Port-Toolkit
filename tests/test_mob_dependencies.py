@@ -119,6 +119,18 @@ class MobDependencyTests(unittest.TestCase):
         self.assertIn("state.walkAnimationSpeed", next(self.output.rglob("PreviewModel.java")).read_text(encoding="utf-8"))
         self.reject("entity generation requires a new output directory")
 
+    def test_explicit_binding_precedes_native_validation_but_asset_loading_follows_it(self):
+        path = "behavior/entities/finch.json"
+        entity = json.loads((self.source / path).read_bytes())
+        entity["minecraft:entity"]["components"]["minecraft:health"] = {"value": 16}
+        _json(self.source, path, entity)
+        self.reject(f"{ENTITY_ID}: geometry and texture must match the linked client entity",
+                    "--geometry", GEOMETRY_ID, "--texture", "textures/entity/unbound.png")
+
+        (self.source / MODEL).write_bytes(b"not a valid model")
+        self.reject(f"{ENTITY_ID}: minecraft:health requires max and does not support min",
+                    "--geometry", GEOMETRY_ID, "--texture", TEXTURE)
+
     def test_conditional_and_controller_bindings_cannot_be_omitted_or_overridden(self):
         self.write_client(scripts={"animate": [{"walk": "query.is_moving"}]})
         for options in ((), ("--geometry", GEOMETRY_ID, "--texture", TEXTURE, "--clip", CLIP_ID)):

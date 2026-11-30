@@ -56,6 +56,7 @@ def generate_mob(input_path, output_path, entity_id, geometry_id=None, texture_p
     """Generate one functional, summonable native mob, or reject without writing output."""
     root = entity_native._output(input_path, output_path)
     profile = behavior_source.resolve_mob(input_path, entity_id)
+    behavior_source.validate_visual_selection(profile, geometry_id, texture_path, clip_id)
     _validate_native(profile)
     report, model, clip, texture = behavior_dependencies.resolve_visuals(profile, geometry_id, texture_path, clip_id)
 

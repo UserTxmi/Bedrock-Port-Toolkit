@@ -4,7 +4,7 @@ from .reader import InputError
 
 
 def resolve_visuals(profile, geometry_id=None, texture_path=None, clip_id=None):
-    behavior_source.validate_visual_selection(profile, geometry_id, texture_path, clip_id)
+    """Load assets after client bindings and the native profile have been validated."""
     binding = profile["binding"]
     resource_pack = profile["resource_pack"]
     selection = {
