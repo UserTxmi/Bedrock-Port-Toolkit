@@ -90,11 +90,31 @@ class ScriptLinkageTests(unittest.TestCase):
             'system.beforeEvents.startup.subscribe(ev => {',
             "const component = 'orchard_lab:finish';\nfunction start(ev) {\n    const registry = ev.itemComponentRegistry;\n    const alias = registry;").replace(
             "ev.itemComponentRegistry.registerCustomComponent('orchard_lab:finish',", 'alias.registerCustomComponent(component,')
-        source = "import './config.js';\n" + source.removesuffix('});\n') + '}\nsystem.beforeEvents.startup.subscribe(start);\n'
-        main.write_text(source, encoding='utf-8')
+        source = source.removesuffix('});\n') + '}\nsystem.beforeEvents.startup.subscribe(start);\n'
+        source = source.replace('function start(ev) {\n    const registry = ev.itemComponentRegistry;',
+                                'function start({ itemComponentRegistry: registry }) {')
         self.entry.write_text("import './bootstrap.js';", encoding='utf-8')
         self.entry.with_name('bootstrap.js').write_text("import './wafer.js';", encoding='utf-8')
-        self.entry.with_name('config.js').write_text("const marker = 'inert';", encoding='utf-8')
+        config = self.entry.with_name('config.js')
+        config.write_text("import './inert.js';", encoding='utf-8')
+        inert = self.entry.with_name('inert.js')
+        inert.write_text('const detail = 1;', encoding='utf-8')
+        for prefix in ('', "import './config.js';\n"):
+            with self.subTest(prefix=prefix):
+                main.write_text(prefix + source, encoding='utf-8')
+                self.assert_named_startup(main, 3 + bool(prefix), self.output.with_name(f'output-{bool(prefix)}'))
+
+        for body, code in [('install();', 'unproven-registration-coverage'),
+                           ('const detail = 1; const detail = 2;', 'duplicate-module-binding'),
+                           ('const await = 1;', 'invalid-module-binding')]:
+            with self.subTest(body=body):
+                inert.write_text(body, encoding='utf-8')
+                self.rejected()
+                report, pack = self.analyze()
+                self.assertIn(code, {row['code'] for row in pack['diagnostics']})
+                self.assertEqual((report['metrics']['registrations_selected'], pack['patterns'][0]['selectors']), (0, []))
+
+    def assert_named_startup(self, main, function_line, destination):
         report, pack = self.analyze()
         registration, = pack['registrations']
         pattern, = pack['patterns']
@@ -102,14 +122,20 @@ class ScriptLinkageTests(unittest.TestCase):
                          ('scripts/wafer.js', COMPONENT, 'resolved', pattern['spans']['registration']))
         raw = main.read_bytes().decode('utf-8')
         self.assertTrue(raw[registration['span']['start']:registration['span']['end']].startswith('alias.registerCustomComponent(component,'))
-        self.assertEqual(registration['provenance']['startup_function']['line'], 4)
+        self.assertEqual(registration['provenance']['startup_function']['line'], function_line)
+        script = next(row for row in pack['scripts'] if row['path'] == registration['path'])
+        attempt, = script['registration_attempts']
+        self.assertEqual((attempt['component'], attempt['confidence']), (COMPONENT, 'proven'))
+        self.assertEqual([row['code'] for row in pack['diagnostics']], ['partial-item-mechanic'])
         self.assertEqual(tuple(report['metrics'][k] for k in ('registration_sites', 'registrations_resolved', 'registrations_selected')), (1, 1, 1))
         self.assertEqual(pack['graph']['status'], 'closed')
-        result = self.generate()
+        before = self.snapshot()
+        result = self.generate(destination)
         self.assertEqual((result.returncode, result.stderr), (0, ''))
         native = json.loads(result.stdout)
         self.assertEqual(result.stdout, json.dumps(native, indent=2, sort_keys=True) + '\n')
         self.assertEqual(native['input']['binding']['registration'], pack['items'][0]['bindings'][0]['registration'])
+        self.assertEqual({p: data for p, data in self.snapshot().items() if not p.is_relative_to(destination)}, before)
 
     def test_cross_pack_duplicate_and_conditional_competitors_use_distinct_site_identity(self):
         other = orchard_fixture(self.root / 'Other')

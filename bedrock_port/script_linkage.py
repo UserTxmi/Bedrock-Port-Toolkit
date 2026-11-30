@@ -108,8 +108,10 @@ def registration_evidence(records, packs):
         record['registrations'].append(row)
 
 
-def registration_attempts(tokens):
-    """Inventory literal names and opaque registration access; only a matcher can prove a site."""
+def registration_attempts(tokens, patterns):
+    """Inventory registration access and join direct calls to their proven handlers."""
+    handlers = {p['spans']['handler']['start']: p for p in patterns}
+
     def token(i):
         return tokens[i] if 0 <= i < len(tokens) else None
 
@@ -137,4 +139,10 @@ def registration_attempts(tokens):
         opening = end + (2 if text(end + 1) == '?.' else 1)
         arg = token(opening + 1)
         literal = (arg.plain_string if text(opening) == '(' and arg and text(opening + 2) in {',', ')'} else None)
-        yield dict(component=literal, span=asdict(t.span), confidence='candidate')
+        handler = token(opening + 4)
+        pattern = handlers.get(handler.span.start) if handler else None
+        if (pattern and text(i - 1) == '.' and text(opening) == '(' and text(opening + 2) == ','
+                and text(opening + 3) == '{' and pattern['spans']['registration']['start'] <= t.span.start):
+            yield dict(component=pattern['component_id'], span=asdict(t.span), confidence='proven')
+        else:
+            yield dict(component=literal, span=asdict(t.span), confidence='candidate')

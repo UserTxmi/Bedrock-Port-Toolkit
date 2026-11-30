@@ -1,4 +1,5 @@
 """Aggregate static Script API evidence from bounded manifest-root inputs."""
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import asdict
 import re
@@ -140,8 +141,14 @@ def _inventory(pack, entries, declarations, assets):
                            for d in script.diagnostics)
         neutral = linkages.symbols.locally_neutral(path)
         match = recognize_script(path, pack.files[path]) if not neutral else {"closed": True, "patterns": [], "diagnostics": []}
+        recognized = match["patterns"] if script.scan.complete and declarations.get(_SERVER) else []
+        # A complete local startup proof can exceed the declaration grammar
+        # without proving any of its imports. Keep the dependency checks separate.
+        pending = match["diagnostics"]
+        imports_only = (recognized and pending and all(row["code"] == "unresolved-import" for row in pending))
+        local_closed = match["closed"] or imports_only
         declaration_error = linkages.symbols.declaration_error(path)
-        if declaration_error and declaration_error.code != "unsupported-import-attributes" and not match["closed"]:
+        if declaration_error and declaration_error.code != "unsupported-import-attributes" and not local_closed:
             code = declaration_error.code
             diagnostics.append(_from_span(code, path, "Use a supported ES module declaration or review the source manually.",
                                           asdict(declaration_error.span), message=declaration_error.message))
@@ -149,23 +156,20 @@ def _inventory(pack, entries, declarations, assets):
                 loading_blocked = True
                 closure_complete = False
                 blockers.append(code)
-        for pending in match["diagnostics"]:
-            diagnostics.append(_from_span(pending["code"], path, _MANUAL, pending.get("span"), message=pending["message"]))
-        recognized = match["patterns"] if script.scan.complete and declarations.get(_SERVER) else []
+        if imports_only:
+            inert_specifiers = sorted(edge["span"]["start"] for edge in imports if edge["linkage"] == "side-effect"
+                                      and edge["status"] == "resolved" and edge["target"] in linkages.symbols.neutral)
+            # Inventory edges locate the specifier; the matcher spans the whole import.
+            pending = [row for row in pending if bisect_left(inert_specifiers, row["span"]["start"]) ==
+                       bisect_left(inert_specifiers, row["span"]["end"])]
+        for row in pending:
+            diagnostics.append(_from_span(row["code"], path, _MANUAL, row.get("span"), message=row["message"]))
         patterns.extend(dict(pattern, path=path, pack_uuid=pack.uuid, pack_source=pack.source) for pattern in recognized)
-        attempts = list(registration_attempts(script.scan.tokens))
+        attempts = list(registration_attempts(script.scan.tokens, recognized))
         for attempt in attempts:
-            if any(attempt["component"] == p["component_id"] and
-                   p["spans"]["registration"]["start"] <= attempt["span"]["start"] < p["spans"]["handler"]["start"]
-                   for p in recognized):
-                attempt["confidence"] = "proven"
-            elif attempt["component"] is None:
+            if attempt["confidence"] == "candidate" and attempt["component"] is None:
                 diagnostics.append(_from_span("unresolved-registration-id", path,
                                               "Resolve the registration target and component ID before generation.", attempt["span"]))
-        # Side-effect imports are checked above and modeled as separate graph
-        # edges; the local recognizer alone cannot prove those dependencies.
-        local_closed = match["closed"] or (recognized and match["diagnostics"] and
-                                           all(row["code"] == "unresolved-import" for row in match["diagnostics"]))
         if script.diagnostics or not script.scan.complete or not local_closed:
             blockers.append("unproven-module")
         if not script.scan.complete:
