@@ -108,6 +108,11 @@ class StructureCodecTests(unittest.TestCase):
             (((0, 0, 0), 1), ((0, 0, 2), 0), ((0, 1, 1), 1), ((1, 0, 0), 1), ((1, 1, 2), 1)),
         ))
 
+    def test_empty_byte_entities_decode_like_existing_empty_lists(self):
+        expected = decode_mcstructure(_fixture())  # Empty TAG_End list.
+        self.assertEqual(decode_mcstructure(_fixture(entities=_list(1, 0))), expected)
+        self.assertEqual(decode_mcstructure(_fixture(entities=_list(10, 0))), expected)
+
     def test_empty_structure_has_no_palette_or_cells(self):
         self.assertEqual(decode_mcstructure(_fixture(size=(1, 1, 1), primary=_int_list(-1),
                                                      secondary=_int_list(-1), palette=_list(0, 0))),
@@ -126,7 +131,7 @@ class StructureCodecTests(unittest.TestCase):
             (_fixture(origin=_list(1, 3, b"\0\0\0")), "structure_world_origin must contain three TAG_Int values"),
             (_fixture(palette=_list(10, 1, _state("example:block", _field(2, "axis", b"\0\0")))),
              "block_palette[0].states['axis'] must be TAG_Byte, TAG_Int, or TAG_String"),
-            (_fixture(entities=_list(1, 0)), "entities must be a list of TAG_Compound"),
+            (_fixture(entities=_list(3, 0)), "entities must be a list of TAG_Compound"),
             (_fixture(palette=_list(10, 1, _field(8, "name", b"\x01\0\xff") + b"\0")), "invalid UTF-8 in NBT string"),
         )
         for raw, error in cases:
@@ -155,6 +160,7 @@ class StructureCodecTests(unittest.TestCase):
 
     def test_does_not_silently_discard_unsupported_data(self):
         for raw, error in (
+            (_fixture(entities=_list(1, 1, b"\0")), "entities must be a list of TAG_Compound"),
             (_fixture(entities=_list(10, 1, _field(5, "Health", struct.pack("<f", 10)) + b"\0")),
              "entities are not supported"),
             (_fixture(secondary=_int_list(-1, 0, *([-1] * 10))), "secondary block layer is not empty at offset 1"),

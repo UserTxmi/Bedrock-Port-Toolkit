@@ -194,7 +194,11 @@ def decode_mcstructure(raw: bytes) -> BedrockStructure:
     origin = _triplet(root, "structure_world_origin")
     source = _value(root, "structure", _COMPOUND, "TAG_Compound")
     _fields(source, "structure", "block_indices", "entities", "palette")
-    if _items(source, "entities", _COMPOUND, "TAG_Compound"):
+    entity_tag, entity_count, _ = _value(source, "entities", _LIST, "TAG_List")
+    # Some exporters write TAG_Byte for empty entity lists.
+    if entity_tag != _COMPOUND and (entity_count or entity_tag not in (_END, _BYTE)):
+        raise StructureError("entities must be a list of TAG_Compound")
+    if entity_count:
         raise StructureError("entities are not supported")
     palettes = _value(source, "palette", _COMPOUND, "TAG_Compound")
     _fields(palettes, "palette", "default")
