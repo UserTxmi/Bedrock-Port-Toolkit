@@ -103,6 +103,59 @@ class EntityExportTests(ExportFixture):
         bone, = asset["data"]["bones"]
         self.assertEqual((bone["pivot"], bone["cubes"][0]["origin"]), ([-1, -2, 3], [-1, -2, 0]))
 
+    def test_model_export_preserves_source_material_labels_on_normalized_faces(self):
+        path = "models/lantern.geo.json"
+        doc = models(geometry("geometry.lantern", uv={
+            "west": {"uv": [4, 8], "uv_size": [-2, 3], "material_instance": "Shade"},
+            "east": {"uv": [6, 8], "uv_size": [2, 3], "material_instance": "Glass"},
+            "up": {"uv": [1, 2], "uv_size": [0, 1]},
+        }))
+        doc["format_version"] = "1.21.0"
+        self.resources[path] = doc
+        self.directory()
+        row = {"id": "geometry.lantern", "entry": "minecraft:geometry[0]", "source": path,
+               "pack_uuid": _uuid(102), "source_sha256": sha256(_bytes(doc)).hexdigest()}
+        self.assertEqual(self.cli("export-models", "--id", "geometry.lantern"), {
+            "mode": "models_only", "status": "partial", "whole_addon": "not_converted", "parity": "not_verified",
+            "selected": [dict(row, output="geometry.lantern.json")], "rejected": [],
+            "requested": ["geometry.lantern"], "unmatched": [],
+        })
+        files = self.snapshot(self.output)
+        self.assertEqual(set(files), {"geometry.lantern.json"})
+        cube, = json.loads(files["geometry.lantern.json"])["data"]["bones"][0]["cubes"]
+        self.assertEqual(cube, {"size": [1, 2, 3], "origin": [-1, -2, 0], "pivot": [0, 0, 0],
+                                "rotation": [0, 0, 0], "inflate": 0, "uv_mode": "faces",
+                                "faces": {"east": [4, 8, 2, 11], "west": [6, 8, 8, 11], "up": [1, 2, 1, 3]},
+                                "source_material_instances": {"east": "Shade", "west": "Glass"}})
+
+    def test_model_export_rejects_invalid_source_material_labels_without_artifacts(self):
+        path = "models/bad.geo.json"
+        for value in (None, {}, "", " \t"):
+            with self.subTest(value=value):
+                doc = self.resources[path] = models(geometry("geometry.bad_label", uv={
+                    "north": {"uv": [0, 0], "uv_size": [1, 2], "material_instance": value},
+                }))
+                self.directory()
+                self.assertEqual(self.cli("export-models"), {
+                    "mode": "models_only", "status": "no_artifacts", "whole_addon": "not_converted",
+                    "parity": "not_verified", "selected": [], "requested": [], "unmatched": [],
+                    "rejected": [{"id": "geometry.bad_label", "entry": "minecraft:geometry[0]", "source": path,
+                                  "pack_uuid": _uuid(102), "source_sha256": sha256(_bytes(doc)).hexdigest(),
+                                  "reason": "minecraft:geometry[0].bones[0].cubes[0].uv.north.material_instance: "
+                                            "expected a nonempty string"}],
+                })
+                self.assertFalse(self.output.exists())
+
+    def test_native_preview_still_rejects_source_material_labels(self):
+        path = "models/lantern.geo.json"
+        self.resources[path] = models(geometry("geometry.lantern", uv={
+            "north": {"uv": [0, 0], "uv_size": [1, 2], "material_instance": "Glass"},
+        }))
+        self.directory()
+        self.cli("generate-entity", "--geometry", "geometry.lantern", "--texture", "textures/art/tile.png",
+                 error=f".:{path}: minecraft:geometry[0].bones[0].cubes[0].uv.north: "
+                       "unsupported field 'material_instance'")
+
     def test_ambiguous_models_are_rejected_even_when_selecting_one(self):
         self.resources["models/a.json"] = models(geometry("geometry.in_file"), geometry("geometry.in_file"),
                                                   geometry("geometry.Clash"))
@@ -216,7 +269,8 @@ class EntityExportTests(ExportFixture):
         for command, phrases in {
             "export-models": ("new output directory", "model pixels", "--id", "16 MiB",
                               "1.12.0, 1.16.0, 1.21.0 and 1.26.0", "single-axis planes",
-                              "box or explicit per-face UVs"),
+                              "box or explicit per-face UVs", "source-only material instance labels",
+                              "not resolved textures or Java material slots"),
             "export-animations": ("Bedrock local", "--sample", "seconds", "32", "1.8.0, 1.10.0 or unversioned",
                                   "constant or linear keyframed tracks", "math.sin", "math.cos", "query.anim_time",
                                   "query.life_time", "entity age defaults to the same time clamped at zero",

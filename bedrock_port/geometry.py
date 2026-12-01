@@ -27,6 +27,9 @@ resource paths belong to the client entity, not the geometry document.
 Per-face cubes replace `uv` and `mirror` with `uv_mode: "faces"` and `faces`.
 See geometry_uv for the Java-direction keys, directed atlas rectangles, and
 local quad corner order. Do not submit these cubes to the box atlas baker.
+Standalone export can also preserve per-face `material_instance` strings in
+`source_material_instances`, keyed by those same Java directions. These are
+source labels only, not resolved textures or Java material slots.
 """
 
 from .geometry_uv import _JAVA_FACE
@@ -85,15 +88,19 @@ def _difference(point, pivot):
     return [a - b for a, b in zip(point, pivot)]
 
 
-def _face_uv(value, atlas, path):
+def _face_uv(value, atlas, path, *, preserve_material_instances):
     _object(value, _JAVA_FACE, path)
     if not value:
         raise ValueError(f"{path}: expected at least one face")
     width, height = atlas
     faces = {}
+    labels = {}
+    fields = {"uv", "uv_size"}
+    if preserve_material_instances:
+        fields.add("material_instance")
     for source, raw in value.items():
         here = f"{path}.{source}"
-        face = _object(raw, {"uv", "uv_size"}, here)
+        face = _object(raw, fields, here)
         if not face:
             # Preserve the standalone export diagnostic for an empty face body.
             raise ValueError(f"{path}: expected an array of length 2")
@@ -102,11 +109,17 @@ def _face_uv(value, atlas, path):
         u1, v1 = u0 + du, v0 + dv
         if not (0 <= u0 <= width and 0 <= u1 <= width and 0 <= v0 <= height and 0 <= v1 <= height):
             raise ValueError(f"{here}: face UV extends outside the {width}x{height} texture atlas")
-        faces[_JAVA_FACE[source]] = [u0, v0, u1, v1]
-    return faces
+        direction = _JAVA_FACE[source]
+        faces[direction] = [u0, v0, u1, v1]
+        if "material_instance" in face:
+            labels[direction] = _name(face["material_instance"], f"{here}.material_instance")
+    result = {"uv_mode": "faces", "faces": faces}
+    if labels:
+        result["source_material_instances"] = labels
+    return result
 
 
-def _cube(value, bone_pivot, bone_mirror, atlas, path):
+def _cube(value, bone_pivot, bone_mirror, atlas, path, *, preserve_material_instances):
     fields = {"origin", "size", "uv", "pivot", "rotation", "inflate", "mirror"}
     cube = _object(value, fields, path)
     x, y, z = _vector(cube.get("origin"), f"{path}.origin")
@@ -117,7 +130,7 @@ def _cube(value, bone_pivot, bone_mirror, atlas, path):
     if size.count(0) > 1:
         raise ValueError(f"{path}.size: expected a cuboid or single-axis plane")
     if per_face:
-        atlas_fields = {"uv_mode": "faces", "faces": _face_uv(uv, atlas, f"{path}.uv")}
+        atlas_fields = _face_uv(uv, atlas, f"{path}.uv", preserve_material_instances=preserve_material_instances)
     else:
         u, v = uv = _vector(uv, f"{path}.uv", 2, integer=True, minimum=0)
         width, height = atlas
@@ -162,8 +175,8 @@ def _parent_first(bones, path):
     return list(ordered.values())
 
 
-def parse_geometry(document: dict) -> dict[str, dict]:
-    """Parse the supported modern cuboid subset; reject unsupported entries with ValueError."""
+def parse_geometry(document: dict, *, preserve_material_instances: bool = False) -> dict[str, dict]:
+    """Parse modern cuboids; only standalone export opts in to unresolved face labels."""
     _object(document, {"format_version", "minecraft:geometry"}, "geometry document")
     if document.get("format_version") not in _SUPPORTED_VERSIONS:
         raise ValueError(f"format_version: expected one of {_SUPPORTED_VERSIONS}")
@@ -202,7 +215,8 @@ def parse_geometry(document: dict) -> dict[str, dict]:
             pivot = _java_axes(_vector(raw.get("pivot", _ZERO), f"{bone_path}.pivot"))
             rotation = _java_axes(_vector(raw.get("rotation", _ZERO), f"{bone_path}.rotation"))
             mirror = _mirror(raw.get("mirror", False), f"{bone_path}.mirror")
-            cubes = [_cube(cube, pivot, mirror, atlas, f"{bone_path}.cubes[{k}]")
+            cubes = [_cube(cube, pivot, mirror, atlas, f"{bone_path}.cubes[{k}]",
+                           preserve_material_instances=preserve_material_instances)
                      for k, cube in enumerate(_array(raw.get("cubes", []), f"{bone_path}.cubes"))]
             bones[name] = {"name": name, "parent": parent, "pivot": pivot,
                            "rotation": rotation, "cubes": cubes}

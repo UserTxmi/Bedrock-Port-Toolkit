@@ -29,8 +29,9 @@ def configure_export_commands(commands):
     for name, directory, description in (
         ("export-models", "models/",
          "Supported 1.12.0, 1.16.0, 1.21.0 and 1.26.0 geometry: cuboids and single-axis planes with box or explicit "
-         "per-face UVs; Java axes, model pixels and degrees. Legacy geometry, meshes, and mirrored per-face UVs "
-         "are not exported."),
+         "per-face UVs; Java axes, model pixels and degrees. Per-face source-only material instance labels are "
+         "preserved as source_material_instances, not resolved textures or Java material slots. Legacy geometry, "
+         "meshes, and mirrored per-face UVs are not exported."),
         ("export-animations", "animations/ and animation_controllers/",
          "Supported 1.8.0, 1.10.0 or unversioned clips have constant or linear keyframed tracks in Bedrock local "
          "axes, model pixels, degrees, scale multipliers and seconds. Transform components can be numbers or "
@@ -220,7 +221,8 @@ def export_entities(source, output, *, models, identifiers=(), samples=()):
             reason = "conflicting export identifier"
         if reason is None:
             try:
-                parsed = parse_geometry(singleton) if models else parse_animations(singleton, allow_time_expressions=True)
+                parsed = (parse_geometry(singleton, preserve_material_instances=True) if models else
+                          parse_animations(singleton, allow_time_expressions=True))
                 data = parsed[identifier]
             except ValueError as exc:
                 reason = str(exc)
