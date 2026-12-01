@@ -12,13 +12,16 @@ def _view_options(parser):
 
 
 def configure_port_commands(commands, inspect):
-    inspect.add_argument("--unified", action="store_true", help="show a compact unified JSON inventory")
+    inspect.add_argument("--unified", action="store_true",
+                         help="show a compact unified JSON inventory including read-only shape candidates when evidenced")
     _view_options(inspect)
 
     capabilities = commands.add_parser("capabilities", help="list command syntax and technical limits as JSON",
                                        allow_abbrev=False)
     capabilities.add_argument("--family", metavar="FAMILY", help="select an exact capability family")
-    plan = commands.add_parser("plan-port", help="recommend an order of porting work as JSON", allow_abbrev=False)
+    plan = commands.add_parser("plan-port", help="recommend an order of porting work as JSON", allow_abbrev=False,
+                               description="Show porting work and evidenced shape candidates as JSON. "
+                                           "Shape candidates are read-only and do not establish parity or authorize emission.")
     plan.add_argument("input", help="directory or ZIP-based Bedrock archive")
     plan.add_argument("--project", metavar="HOST", help="existing Fabric project to consider without modifying it")
     plan.add_argument("--priority", choices=("impact", "family", "lexical"), default="impact",
@@ -40,6 +43,14 @@ def _select_requirements(requirements, selected):
     return [row for row in requirements if "dependent" not in row or row["dependent"] in selected]
 
 
+def _shape_candidates(report, nodes, selected):
+    candidates = [node["shape_candidate"] for node in nodes
+                  if node["key"] in selected and "shape_candidate" in node]
+    if candidates:
+        report["shape_candidates"] = candidates
+    return report
+
+
 def _inventory_view(inventory, selected, family, details):
     nodes = [row for row in inventory["nodes"] if row["key"] in selected]
     edges = [edge for edge in inventory["edges"]
@@ -58,7 +69,7 @@ def _inventory_view(inventory, selected, family, details):
         report.update(fields)
     else:
         report["omitted"] = {name: len(value) for name, value in fields.items()}
-    return report
+    return _shape_candidates(report, nodes, selected)
 
 
 def _comparison_summary(comparison, selected):
@@ -155,4 +166,5 @@ def port_report(args):
     if args.command == "compare-project":
         return _comparison_view(comparison, selected, args.family, args.details)
     schedule = _plan(inventory, comparison, args.priority)
-    return _plan_view(schedule, inventory["requirements"], selected, args.family, args.details, comparison)
+    report = _plan_view(schedule, inventory["requirements"], selected, args.family, args.details, comparison)
+    return _shape_candidates(report, inventory["nodes"], selected)

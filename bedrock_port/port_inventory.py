@@ -4,6 +4,7 @@ import json
 
 from .animation import parse_animations
 from .behavior_source import plan_pack_behaviors
+from .block_rules import _STAIR_TRAITS_ONLY
 from .eligibility import declarative_issues
 from .entity_export import _entries as visual_entries, _safe_id, _short
 from .generator import block_loot_location
@@ -14,6 +15,7 @@ from .port_relations import (
 )
 from .reader import InputError, read_addon, read_definition_json
 from .script_report import analyze_script_packs
+from .shape_evidence import stair_candidate, stair_geometry, straight_stair_tread
 from .structure_codec import StructureError, decode_mcstructure
 
 
@@ -111,30 +113,36 @@ def _classify(pack, path, doc, error, entry, individual):
     return row
 
 
-def _visuals(pack, path, doc, error, models):
+def _visuals(pack, path, doc, error, models, stair_treads):
     family = "model" if models else "animation"
     entries = [("$", None, None, error)] if error else visual_entries(doc, models=models)
     occurrences = Counter()
     for location, identifier, singleton, reason in entries:
         occurrences[location] += 1
         kind = "animation_controller" if location.startswith("animation_controllers.") else family
+        tread = None
         if reason is None:
             if not _safe_id(identifier):
                 reason = "Unsafe visual export identifier"
             else:
                 try:
                     if models:
-                        parse_geometry(singleton)
+                        parsed = parse_geometry(singleton)
+                        if pack.kind == "resources":
+                            tread = straight_stair_tread(parsed[identifier])
                     else:
                         parse_animations(singleton, allow_time_expressions=True)
                 except ValueError as exc:
                     reason = str(exc)
         # The standalone artifact exporter only emits RP models and clips.
         reusable = reason is None and pack.kind == "resources"
-        yield _node(pack, path, family, kind, "partial" if reusable else "blocked" if error else "manual",
+        row = _node(pack, path, family, kind, "partial" if reusable else "blocked" if error else "manual",
                     entry=location, occurrence=occurrences[location], identifier=identifier,
                     reason=reason or ("Standalone export; no in-game verification" if reusable
                                       else "Behavior-pack playback is not emitted"))
+        if tread is not None:
+            stair_treads[row["key"]] = tread
+        yield row
 
 
 def _script_info(graph, pack_rows, source_nodes):
@@ -280,6 +288,10 @@ def unified_inventory(input_path) -> dict:
     nodes, files, patterns = [], [], []
     source_nodes, atlas_entries = {}, defaultdict(dict)
     visual_ids = Counter()
+    stair_treads = {}
+    script_bindings = {(record["uuid"], asset["path"]): asset["bindings"]
+                       for record in script_report["packs"] for asset in record["other_content"]
+                       if asset["kind"] == "blocks" and asset["bindings"]}
 
     def add(node):
         if len(nodes) == _MAX_NODES:
@@ -294,7 +306,7 @@ def unified_inventory(input_path) -> dict:
             lookup = pack.uuid, source
             entry = plan_entries.get(lookup)
             if path.lower().endswith(".json") and folder in {"models", "animations", "animation_controllers"}:
-                for row in _visuals(pack, path, doc, error, folder == "models"):
+                for row in _visuals(pack, path, doc, error, folder == "models", stair_treads):
                     add(row)
                     if pack.kind == "resources" and row["kind"] != "animation_controller" and _safe_id(row.get("id")):
                         visual_ids[row["kind"], row["id"].casefold()] += 1
@@ -370,7 +382,18 @@ def unified_inventory(input_path) -> dict:
         if kind == "behavior_profile":
             graph.add(source_nodes[uuid, node["path"]], node, dict(kind="behavior_profile", path=node["path"]))
         if kind == "block":
-            path = loot_path(obj(obj(doc.get("minecraft:block")).get("components")).get("minecraft:loot"))
+            block = obj(doc.get("minecraft:block"))
+            # Only enrich the existing conservative stair decision. The
+            # declarative recheck does not clear script or conversion blockers.
+            if (_STAIR_TRAITS_ONLY in (node.get("reason"), node.get("standalone_reason"))
+                    and _safe_id(geometry := stair_geometry(block)) and geometry.startswith("geometry.")):
+                model, _ = graph.resolve(uuid, geometry, ("model",))
+                if model and model["status"] == "partial" and (tread := stair_treads.get(model["key"])):
+                    node["shape_candidate"] = stair_candidate(
+                        node, block, model, tread, effective.script_blockers.get(uuid),
+                        script_bindings.get((uuid, node["path"])),
+                    )
+            path = loot_path(obj(block.get("components")).get("minecraft:loot"))
             if path is not None:
                 table, resolution = graph.resolve(uuid, path, ("loot_table",), "path")
                 evidence = dict(kind="source_reference", path=node["path"], field="components.minecraft:loot", value=path)

@@ -30,6 +30,7 @@ _AXIS_ROTATIONS = {
 _FULL_BOX = {"origin": [-8, 0, -8], "size": [16, 16, 16]}
 _CLASSES = {"pillar": "RotatedPillarBlock", "slab": "SlabBlock", "stairs": "StairBlock", "wall": "WallBlock"}
 PILLAR_HORIZONTAL_MODELS = "bedrock_port_pillar_horizontal"
+_STAIR_TRAITS_ONLY = "stair traits do not establish native corner, geometry, collision or waterlogging behavior"
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,7 @@ def plan_block(document: object) -> BlockPlan:
             raise ValueError("cardinal connections do not establish native wall post, height or neighbor rules")
         if _enabled(traits, "placement_position", "vertical_half"):
             if "minecraft:placement_direction" in traits:
-                raise ValueError("stair traits do not establish native corner, geometry, collision or waterlogging behavior")
+                raise ValueError(_STAIR_TRAITS_ONLY)
             raise ValueError("vertical_half alone does not establish native slab geometry, merging or waterlogging")
         _require(_enabled(traits, "placement_position", "block_face"), "no supported native shape traits")
         _require(traits == {"minecraft:placement_position": {"enabled_states": ["minecraft:block_face"]}},
