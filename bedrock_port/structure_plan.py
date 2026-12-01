@@ -2,7 +2,7 @@
 import re
 
 from .reader import InputError, safe_path
-from .structure_codec import JavaState, StructureError, decode_mcstructure, encode_java_structure
+from .structure_codec import JavaState, MalformedPositionData, StructureError, decode_mcstructure, encode_java_structure
 from .structure_states import CustomBlockDependency, rotate_position, rotate_size, translate_palette_entry
 
 
@@ -100,6 +100,9 @@ def plan_structure(raw, rotation, lookup_block, *, allow_block_entities=True):
         block_entities = {rotate_position(pos, source.size, rotation): entity
                           for pos, entity in source.block_entities}
         nbt = encode_java_structure(size, palette, cells, block_entities=block_entities)
+    except MalformedPositionData as exc:
+        data["block_position_data"] = "malformed"
+        return {"data": data, "reason": str(exc)}
     except StructureError as exc:
         return {"data": data, "reason": str(exc)}
     data["nbt"] = "encoded"

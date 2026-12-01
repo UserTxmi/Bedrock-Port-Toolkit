@@ -18,6 +18,10 @@ class StructureError(ValueError):
     """Malformed or unsupported structure data."""
 
 
+class MalformedPositionData(StructureError):
+    """Invalid position records, not a supported-subset limitation."""
+
+
 @dataclass(frozen=True)
 class BedrockState:
     name: str
@@ -82,7 +86,7 @@ class _LittleEndianNBT:
             raise StructureError(f"NBT document exceeds {_MAX_ENTRIES} allocated entries")
         self.remaining_entries -= count
 
-    def payload(self, tag, depth):
+    def payload(self, tag, depth, path=()):
         if depth > _MAX_DEPTH:
             raise StructureError(f"NBT nesting exceeds {_MAX_DEPTH} levels")
         if _BYTE <= tag <= _DOUBLE:
@@ -94,9 +98,15 @@ class _LittleEndianNBT:
             while child := self.number("B"):
                 self.claim(1)
                 name = self.string()
-                if name in result:
-                    raise StructureError(f"duplicate NBT field {name!r}")
-                result[name] = (child, self.payload(child, depth + 1))
+                field_path = (*path, name)
+                try:
+                    if name in result:
+                        raise StructureError(f"duplicate NBT field {name!r}")
+                    result[name] = (child, self.payload(child, depth + 1, field_path))
+                except StructureError as exc:
+                    if field_path == ("structure", "palette", "default", "block_position_data"):
+                        raise MalformedPositionData(str(exc)) from exc
+                    raise
             return result
         if tag == _LIST:
             element, count = self.number("B"), self.number("i")
@@ -114,7 +124,7 @@ class _LittleEndianNBT:
             if _BYTE <= element <= _DOUBLE:
                 return element, count, self.take(minimum)
             self.claim(count)
-            return element, count, [self.payload(element, depth + 1) for _ in range(count)]
+            return element, count, [self.payload(element, depth + 1, (*path, None)) for _ in range(count)]
         if tag in _ARRAY_WIDTH:
             count = self.number("i")
             if not 0 <= count <= _MAX_ENTRIES:
@@ -198,35 +208,52 @@ def _position_entities(records, primary, palette, size, origin):
     _, height, depth = size
     volume = prod(size)
     entities = []
+    unsupported = None
     for key, (tag, record) in records.items():
         if (not key.isascii() or not key.isdecimal() or len(key) > len(str(volume - 1))
                 or str(offset := int(key)) != key or offset >= volume):
-            raise StructureError("invalid block_position_data index")
+            raise MalformedPositionData("invalid block_position_data index")
         label = f"block_position_data[{offset}]"
         index, = struct.unpack_from("<i", primary, offset * 4)
+        if tag != _COMPOUND or ("block_entity_data" in record and record["block_entity_data"][0] != _COMPOUND):
+            raise MalformedPositionData(f"{label}: expected only block_entity_data")
+        if "block_entity_data" not in record:
+            unsupported = unsupported or f"{label}: expected only block_entity_data"
+            continue
         if index == -1:
-            raise StructureError(f"{label}: no primary block")
-        if tag != _COMPOUND or record.keys() != {"block_entity_data"} or record["block_entity_data"][0] != _COMPOUND:
-            raise StructureError(f"{label}: expected only block_entity_data")
+            raise MalformedPositionData(f"{label}: no primary block")
         fields = record["block_entity_data"][1]
         entity_tag, entity_id = fields.get("id", (_END, None))
-        if entity_tag != _STRING or entity_id not in _BLOCK_ENTITY_IDS:
-            raise StructureError(f"{label}: unsupported block entity type")
+        if entity_tag != _STRING or not entity_id:
+            raise MalformedPositionData(f"{label}: unsupported block entity type")
+        if entity_id not in _BLOCK_ENTITY_IDS:
+            unsupported = unsupported or f"{label}: unsupported block entity type"
+            continue
         target = _BLOCK_ENTITY_IDS[entity_id]
         if palette[index].name != target:
-            raise StructureError(f"{label}: {entity_id} requires {target}")
-        if fields.keys() != {"id", "x", "y", "z", "isMovable", "Items"}:
-            raise StructureError(f"{label}: unsupported {entity_id} fields")
-        if fields["isMovable"] != (_BYTE, 1):
-            raise StructureError(f"{label}: expected isMovable=1")
-        tag, items = fields["Items"]
-        if tag != _LIST or items[:2] != (_COMPOUND, 0):
-            raise StructureError(f"{label}: expected an empty TAG_Compound Items list")
+            raise MalformedPositionData(f"{label}: {entity_id} requires {target}")
         position = _local_position(offset, height, depth)
         # The index is local; block-entity x/y/z are in the source world frame.
-        if any(fields[k] != (_INT, local + source) for k, local, source in zip("xyz", position, origin)):
-            raise StructureError(f"{label}: block entity coordinates do not match its cell")
-        entities.append((position, target))
+        if any(fields.get(k) != (_INT, local + source) for k, local, source in zip("xyz", position, origin)):
+            raise MalformedPositionData(f"{label}: block entity coordinates do not match its cell")
+        movable_tag, movable = fields.get("isMovable", (_BYTE, None))
+        if movable_tag != _BYTE:
+            raise MalformedPositionData(f"{label}: expected isMovable=1")
+        items_tag, items = fields.get("Items", (_LIST, None))
+        if items_tag != _LIST or (items is not None and items[0] not in (_END, _COMPOUND)):
+            raise MalformedPositionData(f"{label}: expected an empty TAG_Compound Items list")
+        if record.keys() != {"block_entity_data"}:
+            unsupported = unsupported or f"{label}: expected only block_entity_data"
+        elif fields.keys() != {"id", "x", "y", "z", "isMovable", "Items"}:
+            unsupported = unsupported or f"{label}: unsupported {entity_id} fields"
+        elif movable != 1:
+            unsupported = unsupported or f"{label}: expected isMovable=1"
+        elif items[:2] != (_COMPOUND, 0):
+            unsupported = unsupported or f"{label}: expected an empty TAG_Compound Items list"
+        else:
+            entities.append((position, target))
+    if unsupported is not None:
+        raise StructureError(unsupported)
     return tuple(entities)
 
 
@@ -257,7 +284,10 @@ def decode_mcstructure(raw: bytes, *, allow_block_entities: bool = True) -> Bedr
     _fields(palettes, "palette", "default")
     default = _value(palettes, "default", _COMPOUND, "TAG_Compound")
     _fields(default, "default palette", "block_palette", "block_position_data")
-    records = _value(default, "block_position_data", _COMPOUND, "TAG_Compound")
+    try:
+        records = _value(default, "block_position_data", _COMPOUND, "TAG_Compound")
+    except StructureError as exc:
+        raise MalformedPositionData(str(exc)) from exc
     if records and not allow_block_entities:
         raise StructureError("block position data is not supported")
     entries = _items(default, "block_palette", _COMPOUND, "TAG_Compound")

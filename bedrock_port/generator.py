@@ -1,5 +1,6 @@
 """Render the planner's supported subset as a standalone Fabric project."""
 import json
+from pathlib import Path
 
 from .biome_native import biome_resources, custom_rule_resources
 from .block_rules import render_registration, render_resources
@@ -383,6 +384,11 @@ def _project_files(entries, registry_paths):
 
 def convert_addon(plan, source, output):
     """Render the complete plan before writing and report only successful emissions."""
+    if Path(output).exists():
+        for entry in plan.entries:
+            if entry.kind == "structure" and (entry.data or {}).get("block_position_data") == "malformed":
+                raise InputError(f"malformed block position data in {entry.source}: {entry.reason}; "
+                                 "output was not changed")
     planned = plan.planned
     registry_paths = set()
     files = _project_files(planned, registry_paths)

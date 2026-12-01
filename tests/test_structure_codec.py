@@ -172,28 +172,34 @@ class StructurePositionCliTests(unittest.TestCase):
                 })
 
     def test_opaque_or_inconsistent_position_data_never_emits(self):
-        output = self.root / "rejected"
-        for record, reason in (
+        for number, (record, reason, malformed) in enumerate((
             (_field(10, "1", _field(9, "tick_queue_data", _list(10, 1, b"\0")) + b"\0"),
-             "block_position_data[1]: expected only block_entity_data"),
-            (_position_record("01", "Barrel", (-40, 72, 151)), "invalid block_position_data index"),
-            (_position_record("6", "Barrel", (-40, 72, 151)), "invalid block_position_data index"),
-            (_position_record("0", "Barrel", (-40, 72, 150)), "block_position_data[0]: no primary block"),
-            (_position_record("3", "Barrel", (-39, 72, 150)), "block_position_data[3]: Barrel requires minecraft:barrel"),
-            (_position_record("1", "Barrel", (0, 0, 1)), "block_position_data[1]: block entity coordinates do not match its cell"),
+             "block_position_data[1]: expected only block_entity_data", False),
+            (_position_record("01", "Barrel", (-40, 72, 151)), "invalid block_position_data index", True),
+            (_position_record("6", "Barrel", (-40, 72, 151)), "invalid block_position_data index", True),
+            (_position_record("0", "Barrel", (-40, 72, 150)), "block_position_data[0]: no primary block", True),
+            (_position_record("3", "Barrel", (-39, 72, 150)), "block_position_data[3]: Barrel requires minecraft:barrel", True),
+            (_position_record("1", "Barrel", (0, 0, 1)), "block_position_data[1]: block entity coordinates do not match its cell", True),
             (_position_record("1", "Barrel", (-40, 72, 151), movable=b"\0"),
-             "block_position_data[1]: expected isMovable=1"),
+             "block_position_data[1]: expected isMovable=1", False),
             (_position_record("1", "Barrel", (-40, 72, 151), items=_list(10, 1, b"\0")),
-             "block_position_data[1]: expected an empty TAG_Compound Items list"),
+             "block_position_data[1]: expected an empty TAG_Compound Items list", False),
             (_position_record("1", "Barrel", (-40, 72, 151), extra=_field(3, "opaque", _le_int(0))),
-             "block_position_data[1]: unsupported Barrel fields"),
-            (_position_record("1", "Sign", (-40, 72, 151)), "block_position_data[1]: unsupported block entity type"),
-        ):
+             "block_position_data[1]: unsupported Barrel fields", False),
+            (_position_record("1", "Sign", (-40, 72, 151)), "block_position_data[1]: unsupported block entity type", False),
+            (_position_record("1", "Sign", (-40, 72, 151)) + _position_record("6", "Barrel", (-40, 72, 151)),
+             "invalid block_position_data index", True),
+            (_position_record("1", "Barrel", (-40, 72, 151), extra=_field(3, "x", _le_int(-40))),
+             "duplicate NBT field 'x'", True),
+        )):
             with self.subTest(reason=reason):
+                output = self.root / f"rejected-{number}"
                 report = self.cli("convert", output, self.template_bytes(record))
                 self.assertEqual(report["counts"], {"planned": 0, "emitted": 0, "unsupported": 1})
                 self.assertEqual(report["emitted"], [])
-                self.assertEqual(report["inventory"]["entries"][0]["reason"], reason)
+                entry = report["inventory"]["entries"][0]
+                self.assertEqual(entry["reason"], reason)
+                self.assertEqual(entry["data"].get("block_position_data"), "malformed" if malformed else None)
                 self.assertEqual(list(output.rglob("*.nbt")), [])
 
     def test_standalone_export_still_excludes_position_data(self):
