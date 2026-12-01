@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 import unittest
 
+from bedrock_port.custom_biomes import CustomBiomeResolver, plan_custom_biome, plan_custom_biome_rule
 from bedrock_port.world_rules import plan_feature_rule
 
 
@@ -91,6 +92,40 @@ class FeatureRuleTests(unittest.TestCase):
                     {"type": "minecraft:height_range", "height": {"absolute": 10}}, {"type": "minecraft:biome"},
                 ]})
 
+    def test_xyz_accepts_only_independent_supported_heights(self):
+        for height in (-64, 319, {"distribution": "uniform", "extent": [10, 12]}):
+            with self.subTest(height=height):
+                document = native_surface_rule()
+                distribution = document["minecraft:feature_rules"]["distribution"]
+                distribution.update(y=height, coordinate_eval_order="xzy")
+                expected = plan_feature_rule(document, resolve)
+                self.assertEqual(expected.status, "planned")
+                distribution["coordinate_eval_order"] = "xyz"
+                before = deepcopy(document)
+                self.assertEqual(plan_feature_rule(document, resolve), expected)
+                self.assertEqual(document, before)
+                self.check_manual(document, "unresolved configured feature: fixture:marker", lambda _: None)
+        distribution.update(y="query.heightmap(variable.worldx,variable.worldz)")
+        self.check_manual(document, "unsupported coordinate evaluation order")
+        distribution.update(y="v.worldx")
+        self.check_manual(document, "unsupported coordinate evaluation order")
+        distribution.update(y=320)
+        self.check_manual(document, "unsupported coordinate evaluation order")
+        distribution.update(y=10, coordinate_eval_order="yxz")
+        self.check_manual(document, "unsupported coordinate evaluation order")
+
+    def test_custom_biome_rule_preserves_dependent_xyz_rejection(self):
+        from tests.test_custom_biomes import lagoon, leaf, rule
+
+        document = rule(leaf("fixture:damp"))
+        document["minecraft:feature_rules"]["distribution"]["coordinate_eval_order"] = "xyz"
+        before = deepcopy(document)
+        selector = CustomBiomeResolver([plan_custom_biome(lagoon())])
+        plan = plan_custom_biome_rule(document, self.fail, selector)
+        self.assertEqual((plan.status, plan.reason, plan.biome_ids, plan.placed_feature),
+                         ("manual", "unsupported coordinate evaluation order", (), None))
+        self.assertEqual(document, before)
+
     def test_simple_singleton_filter_and_long_heightmap_alias(self):
         document = native_surface_rule()
         body = document["minecraft:feature_rules"]
@@ -150,8 +185,10 @@ class FeatureRuleTests(unittest.TestCase):
         self.check_manual(document, "unresolved configured feature: fixture:marker", lambda _: None)
         self.check_manual(document, "invalid configured feature identifier", lambda _: "fixture:../missing")
         conditions = document["minecraft:feature_rules"]["conditions"]
-        conditions["placement_pass"] = "sky_pass"
-        self.check_manual(document, "unsupported feature rule placement pass")
+        for stage in ("sky_pass", "first_pass", "before_surface_pass", "final_pass"):
+            with self.subTest(stage=stage):
+                conditions["placement_pass"] = stage
+                self.check_manual(document, "unsupported feature rule placement pass", self.fail)
         del conditions["minecraft:biome_filter"]
         self.check_manual(document, "expected placement_pass and minecraft:biome_filter")
 

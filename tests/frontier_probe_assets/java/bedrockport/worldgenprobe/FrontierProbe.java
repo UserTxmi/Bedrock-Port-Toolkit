@@ -39,9 +39,11 @@ import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 public final class FrontierProbe implements ModInitializer {
     private static final int MIN_Y = -64, MAX_Y = 319;
     private static final String SALTFLAT = "frontier_survey:saltflat", DRYBANK = "frontier_survey:drybank";
-    private record Sundial(int[] corner, List<String> cells, List<Boolean> support) {}
+    private static final boolean EXTENDED = !"fixed".equals(System.getenv("WORLDGEN_FRONTIER_VARIANT"));
+    private record Sundial(int[] corner, String facing, List<String> cells, List<Boolean> support) {}
     private record Sample(String dimension, String source, int x, int z, boolean full, String terrain,
-                          TreeSet<String> biomes, int emerald, int tuff, List<Sundial> structures) {}
+                          TreeSet<String> biomes, int emerald, int tuff, List<Integer> tuff_heights,
+                          List<Sundial> structures) {}
     private record Report(String version, String noise, long seed, int min_y, int max_y,
                           Map<String, List<String>> attached, List<Sample> chunks) {}
 
@@ -59,10 +61,13 @@ public final class FrontierProbe implements ModInitializer {
             var attached = new ArrayList<String>();
             for (int step = 0; step < features.size(); step++) {
                 for (var placed : features.get(step)) {
-                    if (step != GenerationStep.Decoration.VEGETAL_DECORATION.ordinal()) {
-                        throw new IllegalStateException("unexpected decoration step for " + name);
+                    String id = placed.unwrapKey().orElseThrow().identifier().toString();
+                    var expected = EXTENDED && id.equals("frontier_survey:tuff_rule")
+                            ? GenerationStep.Decoration.UNDERGROUND_ORES : GenerationStep.Decoration.VEGETAL_DECORATION;
+                    if (step != expected.ordinal()) {
+                        throw new IllegalStateException("unexpected decoration step for " + name + ": " + id);
                     }
-                    attached.add(placed.unwrapKey().orElseThrow().identifier().toString());
+                    attached.add(id);
                 }
             }
             attached.sort(String::compareTo);
@@ -122,7 +127,8 @@ public final class FrontierProbe implements ModInitializer {
             var terrain = MessageDigest.getInstance("SHA-256");
             var biomes = new TreeSet<String>();
             var structures = new ArrayList<Sundial>();
-            int emerald = 0, tuff = 0;
+            var tuffHeights = new ArrayList<Integer>();
+            int emerald = 0;
             for (int bx = x * 16; bx < (x + 1) * 16; bx++) {
                 for (int bz = z * 16; bz < (z + 1) * 16; bz++) {
                     // Compare unpopulated columns, not vanilla feature RNG after attachment changes.
@@ -130,8 +136,8 @@ public final class FrontierProbe implements ModInitializer {
                     for (int y = MIN_Y; y <= MAX_Y; y++) {
                         var state = chunk.getBlockState(cursor.set(bx, y, bz));
                         if (state.is(Blocks.EMERALD_BLOCK)) emerald++;
-                        if (state.is(Blocks.CHISELED_TUFF_BRICKS)) tuff++;
-                        if (state.is(Blocks.CRYING_OBSIDIAN)) structures.add(sundial(level, bx - 2, y, bz));
+                        if (state.is(Blocks.CHISELED_TUFF_BRICKS)) tuffHeights.add(y);
+                        if (state.is(Blocks.CRYING_OBSIDIAN)) structures.add(sundial(level, bx, y, bz));
                         int id = Block.getId(base.getBlock(y));
                         terrain.update((byte)(id >>> 24));
                         terrain.update((byte)(id >>> 16));
@@ -145,25 +151,45 @@ public final class FrontierProbe implements ModInitializer {
                 }
             }
             results.add(new Sample(level.dimension().identifier().toString(), fixedBiome == null ? "multi_noise" : "fixed",
-                    x, z, true, HexFormat.of().formatHex(terrain.digest()), biomes, emerald, tuff, structures));
+                    x, z, true, HexFormat.of().formatHex(terrain.digest()), biomes, emerald, tuffHeights.size(),
+                    tuffHeights, structures));
         }
     }
 
     private static Sundial sundial(ServerLevel level, int bx, int y, int bz) {
+        Direction facing = null;
+        // The pumpkin is at the opposite footprint corner. Its direction must
+        // agree with its offset from the marker in both transformed axes.
+        for (Direction direction : List.of(Direction.SOUTH, Direction.WEST, Direction.NORTH, Direction.EAST)) {
+            int offsetX = direction.getStepZ() + 2 * direction.getStepX();
+            int offsetZ = 2 * direction.getStepZ() - direction.getStepX();
+            var pumpkin = level.getBlockState(new BlockPos(bx + offsetX, y, bz + offsetZ));
+            if (pumpkin.is(Blocks.CARVED_PUMPKIN)
+                    && pumpkin.getValue(BlockStateProperties.HORIZONTAL_FACING) == direction) {
+                if (facing != null) throw new IllegalStateException("ambiguous sundial anchor");
+                facing = direction;
+            }
+        }
+        if (facing == null) throw new IllegalStateException("missing oriented pumpkin at sundial anchor");
+        // The marker is the authored (0, 0, 0) cell, not always the minimum corner.
+        int left = bx - (facing == Direction.WEST ? 2 : facing == Direction.NORTH ? 1 : 0);
+        int north = bz - (facing == Direction.NORTH ? 2 : facing == Direction.EAST ? 1 : 0);
+        boolean swapped = facing == Direction.WEST || facing == Direction.EAST;
+        int width = swapped ? 3 : 2, depth = swapped ? 2 : 3;
         var cells = new ArrayList<String>();
         var support = new ArrayList<Boolean>();
-        for (int dx = 0; dx < 3; dx++) {
+        for (int dx = 0; dx < width; dx++) {
             for (int dy = 0; dy < 2; dy++) {
-                for (int dz = 0; dz < 2; dz++) {
-                    cells.add(describe(level.getBlockState(new BlockPos(bx + dx, y + dy, bz + dz))));
+                for (int dz = 0; dz < depth; dz++) {
+                    cells.add(describe(level.getBlockState(new BlockPos(left + dx, y + dy, north + dz))));
                 }
             }
-            for (int dz = 0; dz < 2; dz++) {
-                var below = new BlockPos(bx + dx, y - 1, bz + dz);
+            for (int dz = 0; dz < depth; dz++) {
+                var below = new BlockPos(left + dx, y - 1, north + dz);
                 support.add(level.getBlockState(below).isFaceSturdy(level, below, Direction.UP));
             }
         }
-        return new Sundial(new int[]{bx, y, bz}, cells, support);
+        return new Sundial(new int[]{left, y, north}, facing.getSerializedName(), cells, support);
     }
 
     private static String describe(BlockState state) {

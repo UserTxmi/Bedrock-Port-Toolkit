@@ -77,6 +77,22 @@ class TemplatePlacementTests(unittest.TestCase):
                     "size": [3, 2, 2] if baked else [2, 2, 3], "rotation": rotation})
                 self.assertEqual((plan.status, plan.reason, plan.runtime), ("automatic", None, TEMPLATE_RUNTIME))
 
+    def test_random_and_omitted_facing_use_runtime_cardinal_rotation(self):
+        for baked in (0, 90):
+            self.template = target(baked)
+            for omitted in (False, True):
+                with self.subTest(baked=baked, omitted=omitted):
+                    document = definition(facing_direction="random", constraints={"grounded": {}})
+                    if omitted:
+                        del document[KIND]["facing_direction"]
+                    before = repr(document)
+                    plan = self.plan(document)
+                    self.assertEqual(repr(document), before)
+                    self.assertEqual((plan.status, plan.reason, plan.template_id, plan.runtime),
+                                     ("automatic", None, NAME, TEMPLATE_RUNTIME))
+                    self.assertEqual(plan.configured_feature, {"type": TEMPLATE_TYPE, "template": NAME,
+                        "size": [3, 2, 2] if baked else [2, 2, 3], "rotation": "random", "grounded": True})
+
     def test_bounded_search_and_whole_block_allowlist(self):
         checked = []
 
@@ -98,7 +114,6 @@ class TemplatePlacementTests(unittest.TestCase):
 
     def test_forbidden_controls_do_not_resolve_or_emit(self):
         for fields, reason in (
-            ({"facing_direction": "random"}, "facing_direction: expected an explicit fixed cardinal direction"),
             ({"facing_direction": "up"}, "facing_direction: expected an explicit fixed cardinal direction"),
             ({"facing_direction": None}, "facing_direction: expected an explicit fixed cardinal direction"),
             ({"adjustment_radius": 3}, "adjustment_radius exceeds the supported limit of 2"),

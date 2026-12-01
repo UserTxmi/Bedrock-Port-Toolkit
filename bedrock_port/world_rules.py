@@ -130,7 +130,18 @@ def _placement(distribution):
     required = {"iterations", "x", "y", "z"}
     _require(isinstance(distribution, dict) and required <= distribution.keys()
              <= required | {"scatter_chance", "coordinate_eval_order"}, "unsupported feature rule distribution fields")
-    _require(distribution.get("coordinate_eval_order", "xzy") == "xzy", "unsupported coordinate evaluation order")
+    order = distribution.get("coordinate_eval_order", "xzy")
+    y = distribution["y"]
+    if order == "xyz":
+        # Java's in_square samples both horizontal axes before the height modifier.
+        # Reordering independent heights preserves the distribution, not RNG order.
+        try:
+            height = _height(y)
+        except ValueError:
+            raise ValueError("unsupported coordinate evaluation order") from None
+        _require(height["type"] == "minecraft:height_range", "unsupported coordinate evaluation order")
+    else:
+        _require(order == "xzy", "unsupported coordinate evaluation order")
     count = distribution["iterations"]
     _require(_integer(count, 1, 256), "iterations must be an integer from 1 to 256")
     for axis in ("x", "z"):
@@ -139,7 +150,7 @@ def _placement(distribution):
     # Gate once before fanning out the attempts, not once per attempt.
     modifiers = [{"type": "minecraft:rarity_filter", "chance": chance}] if chance > 1 else []
     return [*modifiers, {"type": "minecraft:count", "count": count}, {"type": "minecraft:in_square"},
-            _height(distribution["y"]), {"type": "minecraft:biome"}]
+            height if order == "xyz" else _height(y), {"type": "minecraft:biome"}]
 
 
 def plan_feature_rule(document: object, resolve_feature: Callable[[str], str | None]) -> FeatureRulePlan:

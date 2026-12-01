@@ -26,7 +26,9 @@ TEMPLATE_RUNTIME = CompositionRuntime(
     java_source='''\
 package bedrockport.generated;
 
+import com.mojang.datafixers.util.Either;
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
@@ -51,12 +53,17 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.LiquidSetting
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 
-public record BedrockTemplateFeature(Identifier template, Vec3i size, Rotation rotation,
+public record BedrockTemplateFeature(Identifier template, Vec3i size, Optional<Rotation> rotation,
         int radius, boolean grounded, boolean unburied, Optional<List<Block>> allowlist) implements Feature {
+    private static final Codec<Optional<Rotation>> ROTATION = Codec.either(Rotation.CODEC,
+        Codec.STRING.validate(value -> value.equals("random") ? DataResult.success(value)
+            : DataResult.error(() -> "Expected a cardinal rotation or random")))
+        .xmap(value -> value.left(), value -> value.<Either<Rotation, String>>map(Either::left)
+            .orElseGet(() -> Either.right("random")));
     private static final MapCodec<BedrockTemplateFeature> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
         Identifier.CODEC.fieldOf("template").forGetter(BedrockTemplateFeature::template),
         Vec3i.CODEC.fieldOf("size").forGetter(BedrockTemplateFeature::size),
-        Rotation.CODEC.fieldOf("rotation").forGetter(BedrockTemplateFeature::rotation),
+        ROTATION.fieldOf("rotation").forGetter(BedrockTemplateFeature::rotation),
         Codec.intRange(0, @MAX_RADIUS@).optionalFieldOf("adjustment_radius", 0).forGetter(BedrockTemplateFeature::radius),
         Codec.BOOL.optionalFieldOf("grounded", false).forGetter(BedrockTemplateFeature::grounded),
         Codec.BOOL.optionalFieldOf("unburied", false).forGetter(BedrockTemplateFeature::unburied),
@@ -83,8 +90,10 @@ public record BedrockTemplateFeature(Identifier template, Vec3i size, Rotation r
         if (nbt == null || !size.equals(nbt.getSize())) {
             return false;
         }
-        Vec3i rotated = nbt.getSize(rotation);
-        var settings = new StructurePlaceSettings().setRotation(rotation).setIgnoreEntities(true)
+        // Keep the same orientation for centering, every candidate site, and placement.
+        Rotation selected = rotation.orElseGet(() -> Rotation.getRandom(random));
+        Vec3i rotated = nbt.getSize(selected);
+        var settings = new StructurePlaceSettings().setRotation(selected).setIgnoreEntities(true)
             .setKnownShape(true).setLiquidSettings(LiquidSettings.IGNORE_WATERLOGGING);
         // Same Y, closest first, with reproducible x/z order for ties. No scan
         // outside the Euclidean radius (in particular no square corner sites).
@@ -95,7 +104,7 @@ public record BedrockTemplateFeature(Identifier template, Vec3i size, Rotation r
                         continue;
                     }
                     BlockPos corner = origin.offset(x - rotated.getX() / 2, 0, z - rotated.getZ() / 2);
-                    BlockPos start = nbt.getZeroPositionWithTransform(corner, Mirror.NONE, rotation);
+                    BlockPos start = nbt.getZeroPositionWithTransform(corner, Mirror.NONE, selected);
                     BoundingBox box = nbt.getBoundingBox(settings, start);
                     if (fits(region, box)) {
                         return nbt.placeInWorld(region, start, start, settings.setBoundingBox(box), random,

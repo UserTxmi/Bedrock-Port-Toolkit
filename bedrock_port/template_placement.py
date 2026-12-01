@@ -116,8 +116,9 @@ def plan_template_placement(document, *, resolve_template=None, resolve_match=No
                 "structure_template_feature")
         name = body.get("structure_name")
         _require(_resource_id(name), "structure_name must be a namespaced template ID")
-        facing = body.get("facing_direction")
-        if facing not in _FACINGS:
+        # Bedrock documents random as the default, not a fixed authored facing.
+        facing = body.get("facing_direction", "random")
+        if facing not in (*_FACINGS, "random"):
             raise _Manual("facing_direction: expected an explicit fixed cardinal direction")
         radius = body.get("adjustment_radius", 0)
         _require(type(radius) is int and radius >= 0, "adjustment_radius must be a nonnegative integer")
@@ -140,7 +141,9 @@ def plan_template_placement(document, *, resolve_template=None, resolve_match=No
             config["adjustment_radius"] = radius
             losses.append(_SEARCH_LOSS)
         target, size, baked = _template(name, resolve_template)
-        config.update(template=target, size=list(size), rotation=_JAVA_ROTATIONS[(_FACINGS.index(facing) - baked // 90) % 4])
+        # A uniform quarter-turn of an already rotated template is still uniform.
+        rotation = "random" if facing == "random" else _JAVA_ROTATIONS[(_FACINGS.index(facing) - baked // 90) % 4]
+        config.update(template=target, size=list(size), rotation=rotation)
         blocks = tuple(block for block in config.get("block_allowlist", ()) if not block.startswith("minecraft:"))
         return TemplatePlacementPlan(identifier, "automatic", configured_feature=config, template_id=target,
                                      block_dependencies=blocks, runtime=TEMPLATE_RUNTIME, limitations=tuple(losses))
