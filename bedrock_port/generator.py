@@ -280,13 +280,18 @@ def _project_files(entries, registry_paths):
             continue
         namespace, name = generated_id(entry.id)
         data = entry.data
-        if kind == "recipe_shaped":
-            resource(f"data/{namespace}/recipe/{name}.json", {"type": "minecraft:crafting_shaped",
-                "pattern": data["pattern"], "key": data["key"],
-                "result": {"id": data["result"], "count": data["count"]}})
-            continue
-        if kind in RECIPE_TYPES:
-            resource(f"data/{namespace}/recipe/{name}.json", recipe_payload(entry))
+        if kind == "recipe_shaped" or kind in RECIPE_TYPES:
+            if kind == "recipe_shaped":
+                recipe = {"type": "minecraft:crafting_shaped", "pattern": data["pattern"], "key": data["key"],
+                          "result": {"id": data["result"], "count": data["count"]}}
+            else:
+                recipe = recipe_payload(entry)
+            recipe_path = f"data/{namespace}/recipe/{name}.json"
+            advancement = getattr(entry, "recipe_advancement", None)
+            if advancement is None:
+                resource(recipe_path, recipe)
+            else:
+                native_resources({recipe_path: recipe, f"data/{namespace}/advancement/recipes/{name}.json": advancement})
             continue
         if kind not in ("item", "block"):
             raise InputError(f"unsupported planned kind: {kind}")

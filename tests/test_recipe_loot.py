@@ -21,10 +21,10 @@ class RedDyeRecipeTests(unittest.TestCase):
         self.manifest = bp["manifest.json"]
         del self.manifest["dependencies"]
 
-    def write_pack(self, result, rejected=None):
-        recipe = {"format_version": "1.20.0", "minecraft:recipe_shapeless": {
+    def write_pack(self, result, rejected=None, **metadata):
+        recipe = {"format_version": "1.21.0", "minecraft:recipe_shapeless": {
             "description": {"identifier": "example:synthetic_recipe"}, "tags": ["crafting_table"],
-            "ingredients": [{"item": "minecraft:black_dye"}], "result": result,
+            "ingredients": [{"item": "minecraft:black_dye"}], "result": result, **metadata,
         }}
         files = {"manifest.json": self.manifest, "recipes/test.json": recipe}
         if rejected is not None:
@@ -65,6 +65,33 @@ class RedDyeRecipeTests(unittest.TestCase):
         recipe = output / "src/generated/main/resources/data/example/recipe/synthetic_recipe.json"
         self.assertEqual(json.loads(recipe.read_bytes()), {"type": "minecraft:crafting_shapeless",
                          "ingredients": ["minecraft:black_dye"], "result": {"id": target, "count": count}})
+
+    def test_group_changes_only_the_java_group_field(self):
+        result = {"item": "minecraft:red_dye", "count": 2}
+        self.check_result(result, "minecraft:red_dye", 2)
+        base = self.root / "output/src/generated/main/resources/data/example"
+        control = json.loads((base / "recipe/synthetic_recipe.json").read_bytes())
+        self.write_pack(result, group="probe")
+        self.convert(self.root / "output")
+        self.assertEqual(json.loads((base / "recipe/synthetic_recipe.json").read_bytes()),
+                         control | {"group": "example:probe"})
+        self.assertFalse((base / "advancement").exists())
+
+    def test_invalid_group_is_rejected_without_changing_output(self):
+        output = self.root / "output"
+        result = {"item": "minecraft:red_dye"}
+        self.write_pack(result)
+        self.convert(output)
+
+        def snapshot():
+            return {path.relative_to(output): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        for value in (None, True, [], {}, 12, "bad\ud800"):
+            with self.subTest(value=value):
+                self.write_pack(result, rejected={"group": value})
+                self.convert(output, "recipe group must be a valid Unicode string")
+                self.assertEqual(snapshot(), before)
 
     def test_modern_red_dye(self):
         self.check_result({"item": "minecraft:red_dye"}, "minecraft:red_dye", 1)

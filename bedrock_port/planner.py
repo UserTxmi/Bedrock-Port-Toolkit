@@ -11,7 +11,7 @@ from .block_rules import BlockPlan, plan_block
 from .custom_biomes import CustomBiomePlan
 from .equipment import EquipmentPlan, plan_equipment
 from .reader import InputError, Pack, read_addon, read_definition_json, read_json, safe_path
-from .recipe_loot import convert_block_loot, convert_recipe, valid_definition_version
+from .recipe_loot import convert_block_loot, convert_recipe, recipe_unlock, valid_definition_version
 from .structure_plan import conflicting_structures, plan_structure, structure_data, structure_identifier
 from .vanilla_items import resolve_vanilla_item
 from .world_features import FeatureTranslation
@@ -39,6 +39,7 @@ class Entry:
     block_plan: BlockPlan | None = None
     textures: dict[str, bytes] | None = field(default=None, repr=False)
     recipe_json: dict | None = None
+    recipe_advancement: dict | None = None
     loot_json: dict | None = None
     manual: bool = False
     limitations: tuple[str, ...] = ()
@@ -459,8 +460,8 @@ def _entity(definition, packs, resources):
                             textures=textures, manual=bool(limitations or extra_menu), limitations=tuple(limitations))
 
 
-def _recipe(definition, entities, allowed):
-    body = _fields(definition.body, {"description", "tags", "pattern", "key", "result"}, "recipe fields")
+def _shaped_recipe(body, resolve_item):
+    _fields(body, {"description", "tags", "pattern", "key", "result", "unlock"}, "recipe fields")
     _require(body.get("tags") == ["crafting_table"], "only crafting_table recipes are supported")
     pattern = body.get("pattern")
     _require(isinstance(pattern, list) and 1 <= len(pattern) <= 3
@@ -475,16 +476,16 @@ def _recipe(definition, entities, allowed):
     def resolve(entry, fields, label):
         id_ = _fields(entry, fields, label).get("item")
         _require(_identifier(id_), "invalid recipe item identifier")
-        target = entities.get(id_)
-        _require(target is not None and target.pack_uuid in allowed, f"unresolved recipe item: {id_}")
+        target = resolve_item(id_)
+        _require(target is not None, f"unresolved recipe item: {id_}")
         return target
 
-    ingredients = {symbol: resolve(key[symbol], {"item"}, "ingredient fields").id for symbol in sorted(key)}
-    result = resolve(body.get("result"), {"item", "count"}, "result fields")
+    ingredients = {symbol: resolve(key[symbol], {"item"}, "ingredient fields")[0] for symbol in sorted(key)}
+    result, stack_limit = resolve(body.get("result"), {"item", "count"}, "result fields")
     count = body["result"].get("count", 1)
-    _require(type(count) is int and 1 <= count <= result.data.get("stack_size", 64),
+    _require(type(count) is int and 1 <= count <= stack_limit,
              "recipe count must be an integer from 1 to the result stack limit")
-    return definition.entry(data={"pattern": pattern, "key": ingredients, "result": result.id, "count": count})
+    return {"pattern": pattern, "key": ingredients, "result": result, "count": count}
 
 
 def _visible_item(entities, allowed, identifier):
@@ -494,34 +495,23 @@ def _visible_item(entities, allowed, identifier):
     return None
 
 
-def _advanced_recipe(definition, resolve_item):
+def _recipe(definition, custom_item):
+    def crafting_item(identifier):
+        return resolve_vanilla_item(identifier) or custom_item(identifier)
+
+    kind, body = definition.kind, definition.body
+    advancement = None
     document = definition.document
-    limitations = ()
-    if definition.kind == "recipe_shapeless":
-        custom_item = resolve_item
-
-        def resolve_item(identifier):
-            return resolve_vanilla_item(identifier) or custom_item(identifier)
-
-        body = definition.body
-        if "unlock" in body:
-            unlock = body["unlock"]
-            _require(isinstance(unlock, list) and len(unlock) == 1
-                     and isinstance(unlock[0], dict) and unlock[0].keys() == {"item"},
-                     "expected one simple item unlock condition")
-            identifier = unlock[0]["item"]
-            if isinstance(identifier, str) and ":" not in identifier:
-                identifier = f"minecraft:{identifier}"
-            _require(_identifier(identifier), "invalid unlock item identifier")
-            _require(resolve_item(identifier) is not None, f"unresolved unlock item: {identifier}")
-            # The ownership preflight does not reserve advancement paths. Preserve only crafting.
+    if kind != "recipe_furnace" and "unlock" in body:
+        advancement = recipe_unlock(definition.id, body["unlock"], crafting_item)
+        if kind == "recipe_shapeless":
             document = {**document, "minecraft:recipe_shapeless": {
                 key: value for key, value in body.items() if key != "unlock"
             }}
-            limitations = ("Java crafting is emitted, but Bedrock unlock conditions are not preserved; "
-                           "recipe-book unlock requires manual implementation.",)
-    _, payload = convert_recipe(document, resolve_item)
-    return definition.entry(data={}, recipe_json=payload, manual=bool(limitations), limitations=limitations)
+    if kind == "recipe_shaped":
+        return definition.entry(data=_shaped_recipe(body, custom_item), recipe_advancement=advancement)
+    _, payload = convert_recipe(document, crafting_item if kind == "recipe_shapeless" else custom_item)
+    return definition.entry(data={}, recipe_json=payload, recipe_advancement=advancement)
 
 
 def _resolve_loot(definitions, entries, entities, visible, resources):
@@ -640,10 +630,7 @@ def _plan_entries(definitions, closures, issues, duplicate_ids, visible, resourc
         definition = definitions[index]
         allowed = closures[definition.pack.uuid]
         try:
-            if definition.kind == "recipe_shaped":
-                entry = _recipe(definition, entities, allowed)
-            else:
-                entry = _advanced_recipe(definition, lambda id_: _visible_item(entities, allowed, id_))
+            entry = _recipe(definition, lambda id_: _visible_item(entities, allowed, id_))
         except InputError as exc:
             entry = definition.entry(reason=str(exc))
         entries[index] = entry

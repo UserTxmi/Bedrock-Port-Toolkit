@@ -40,12 +40,12 @@ def _int_between(value, minimum, maximum):
     return type(value) is int and minimum <= value <= maximum
 
 
-def _item(value, resolve_item, label):
+def _item(value, resolve_item, label, *, unresolved="unresolved item"):
     source = f"minecraft:{value}" if isinstance(value, str) and ":" not in value else value
     _require(isinstance(source, str) and len(source) <= 255 and _ITEM_ID.fullmatch(source),
              f"invalid {label} item identifier")
     target = resolve_item(source)
-    _require(target is not None, f"unresolved item: {source}")
+    _require(target is not None, f"{unresolved}: {source}")
     _require(isinstance(target, tuple) and len(target) == 2 and isinstance(target[0], str)
              and _JAVA_ITEM_ID.fullmatch(target[0]) and target[0] != "minecraft:air"
              and _int_between(target[1], 1, 99), f"invalid Java item resolution: {source}")
@@ -64,6 +64,24 @@ def valid_definition_version(kind: str, version: object) -> bool:
     )
 
 
+def recipe_unlock(identifier: str, unlock: object, resolve_item: ItemResolver) -> dict:
+    """Use one item predicate whose holder set matches any one alternative."""
+    _require(isinstance(unlock, list) and bool(unlock), "expected a nonempty unlock array")
+    items = {}
+    for condition in unlock:
+        _require(isinstance(condition, dict) and condition.keys() == {"item"},
+                 "expected a simple item unlock condition")
+        item, _ = _item(condition["item"], resolve_item, "unlock", unresolved="unresolved unlock item")
+        items[item] = None
+    return {
+        "parent": "minecraft:recipes/root",
+        "criteria": {"has_item": {"trigger": "minecraft:inventory_changed",
+                                 "conditions": {"items": [{"items": list(items)}]}}},
+        "requirements": [["has_item"]],
+        "rewards": {"recipes": [identifier]},
+    }
+
+
 def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, dict]:
     """Return (recipe ID, Java recipe JSON) for shapeless crafting or regular smelting.
 
@@ -78,7 +96,7 @@ def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, d
     _fields(document, {"format_version", kind}, "recipe definition")
     version = document.get("format_version")
     _require(valid_definition_version(kind, version), "unsupported recipe format_version")
-    fields = {"ingredients", "result"} if kind == _SHAPELESS else {"input", "output"}
+    fields = {"ingredients", "result", "group"} if kind == _SHAPELESS else {"input", "output"}
     body = _fields(document[kind], fields | {"description", "tags"}, "recipe")
     description = _fields(body.get("description"), {"identifier"}, "recipe description")
     identifier = description.get("identifier")
@@ -117,8 +135,17 @@ def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, d
     else:
         target, limit = _item(result.get("item"), resolve_item, "result")
     count = _count(result.get("count", 1), limit, "result")
-    return identifier, {"type": "minecraft:crafting_shapeless", "ingredients": java_ingredients,
-                        "result": {"id": target, "count": count}}
+    payload = {"type": "minecraft:crafting_shapeless", "ingredients": java_ingredients,
+               "result": {"id": target, "count": count}}
+    if "group" in body:
+        group = body["group"]
+        _require(isinstance(group, str) and not re.search(r"[\ud800-\udfff]", group),
+                 "recipe group must be a valid Unicode string")
+        if group:
+            # Java groups globally by string; do not join vanilla or unrelated namespaces.
+            namespace, _ = identifier.split(":", 1)
+            payload["group"] = f"{namespace}:{group}"
+    return identifier, payload
 
 
 def _rolls(value, label):
