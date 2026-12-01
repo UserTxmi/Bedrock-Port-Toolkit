@@ -105,8 +105,17 @@ def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, d
     result = body.get("result")
     if isinstance(result, str):
         result = {"item": result}
-    result = _fields(result, {"item", "count"}, "result")
-    target, limit = _item(result.get("item"), resolve_item, "result")
+    # Mojang's red_dye_from_poppy uses the exact legacy minecraft:dye/data=1 pair.
+    # Keep it result-only; unsupported metadata must still surface as an error.
+    result_fields = {"item", "count"}
+    legacy_red = (isinstance(result, dict) and result.get("item") == "minecraft:dye"
+                  and _int_between(result.get("data"), 1, 1)
+                  and result.keys() <= result_fields | {"data"})
+    result = _fields(result, result_fields | {"data"} if legacy_red else result_fields, "result")
+    if legacy_red or result.get("item") in ("red_dye", "minecraft:red_dye"):
+        target, limit = "minecraft:red_dye", 64
+    else:
+        target, limit = _item(result.get("item"), resolve_item, "result")
     count = _count(result.get("count", 1), limit, "result")
     return identifier, {"type": "minecraft:crafting_shapeless", "ingredients": java_ingredients,
                         "result": {"id": target, "count": count}}

@@ -126,26 +126,29 @@ class DefinitionCommentsTests(unittest.TestCase):
         self.assertEqual(inspected["compatibility_totals"]["unsupported"], len(cases))
 
     def test_inspect_keeps_scope_and_manifests_strict(self):
-        raw = b"// not enabled\n{}"
-        for pack, paths in ((self.behavior, ["features/test.json", "animations_wrong/test.json", "blocks/other.json"]),
-                            (self.resources, ["entities/test.json", "models/entity/test.json", "unknown/test.json"])):
-            pack.update(dict.fromkeys(paths, raw))
-        self.write_pack()
-        report = self.report("inspect")
-        rows = {row["source"]: row for row in report["entries"]}
-        for source in ("BP/features/test.json", "BP/animations_wrong/test.json", "BP/blocks/other.json",
-                       "RP/entities/test.json", "RP/models/entity/test.json", "RP/unknown/test.json"):
-            self.assertEqual((rows[source]["id"], rows[source]["status"], rows[source]["reason"]),
-                             (None, "unsupported", "invalid JSON: Expecting value: line 1 column 1 (char 0)"))
-        self.assertEqual(report["compatibility_totals"]["unsupported"], 6)
+        behavior = ["features/test.json", "animations_wrong/test.json", "blocks/other.json", "recipes/other.json"]
+        resources = ["entity/test.json", "render_controllers/test.json", "models/entity/test.json", "unknown/test.json"]
+        for heading in (b"// not enabled\n", b"/* not enabled */\n"):
+            with self.subTest(heading=heading):
+                self.behavior.update(dict.fromkeys(behavior, heading + b"{}"))
+                self.resources.update(dict.fromkeys(resources, heading + b"{}"))
+                self.write_pack()
+                report = self.report("inspect")
+                rows = {row["source"]: row for row in report["entries"]}
+                for source in [*(f"BP/{path}" for path in behavior), *(f"RP/{path}" for path in resources)]:
+                    self.assertEqual((rows[source]["id"], rows[source]["status"], rows[source]["reason"]),
+                                     (None, "unsupported", "invalid JSON: Expecting value: line 1 column 1 (char 0)"))
+                self.assertEqual(report["compatibility_totals"]["unsupported"], len(behavior) + len(resources))
 
-        self.behavior["manifest.json"] = b"// not enabled\n" + _bytes(self.behavior["manifest.json"])
-        self.write_pack()
-        for command, args in (("inspect", ()), ("export-animations", (self.output,))):
-            result = self.run_cli(command, *args)
-            self.assertEqual((result.returncode, result.stdout, result.stderr),
-                             (1, "", "error: BP: invalid JSON: Expecting value: line 1 column 1 (char 0)\n"))
-        self.assertFalse(self.output.exists())
+                manifest = self.behavior["manifest.json"]
+                self.behavior["manifest.json"] = heading + _bytes(manifest)
+                self.write_pack()
+                for command, args in (("inspect", ()), ("export-animations", (self.output,))):
+                    result = self.run_cli(command, *args)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (1, "", "error: BP: invalid JSON: Expecting value: line 1 column 1 (char 0)\n"))
+                self.assertFalse(self.output.exists())
+                self.behavior["manifest.json"] = manifest
 
     def test_convert_keeps_ownership_manifest_strict(self):
         self.write_pack()

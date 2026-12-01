@@ -1,8 +1,116 @@
 from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from bedrock_port import recipe_loot
 from bedrock_port.reader import InputError
+from tests.fixtures import _pack, _uuid, _zip
+
+
+class RedDyeRecipeTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.source = self.root / "input.mcpack"
+        bp, _ = _pack("example", "Synthetic", 100, extra=False)
+        self.manifest = bp["manifest.json"]
+        del self.manifest["dependencies"]
+
+    def write_pack(self, result, rejected=None):
+        recipe = {"format_version": "1.20.0", "minecraft:recipe_shapeless": {
+            "description": {"identifier": "example:synthetic_recipe"}, "tags": ["crafting_table"],
+            "ingredients": [{"item": "minecraft:black_dye"}], "result": result,
+        }}
+        files = {"manifest.json": self.manifest, "recipes/test.json": recipe}
+        if rejected is not None:
+            files["recipes/rejected.json"] = deepcopy(recipe)
+            files["recipes/rejected.json"]["minecraft:recipe_shapeless"].update(
+                description={"identifier": "example:rejected"}, **rejected)
+        _zip(files, self.source)
+
+    def convert(self, output, reason=None):
+        uuid = _uuid(100)
+        kept = {"id": "example:synthetic_recipe", "type": "recipe_shapeless"}
+        rows = [{**kept, "source": "recipes/test.json", "pack_uuid": uuid,
+                 "status": "planned", "compatibility": "automatic", "data": {}}]
+        if reason is not None:
+            rows.insert(0, {"id": "example:rejected", "type": "recipe_shapeless", "pack_uuid": uuid,
+                            "source": "recipes/rejected.json", "status": "unsupported",
+                            "compatibility": "unsupported", "reason": reason})
+        expected = {
+            "counts": {"planned": 1, "emitted": 1, "unsupported": int(reason is not None)}, "emitted": [kept],
+            "inventory": {"entries": rows,
+                          "compatibility_totals": {"automatic": 1, "manual": 0,
+                                                   "unsupported": int(reason is not None)},
+                          "packs": [{"uuid": uuid, "source": ".", "type": "data", "name": "Synthetic data",
+                                     "dependencies": [], "issues": [], "version": [1, 0, 0]}]},
+        }
+        before = self.source.read_bytes()
+        run = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", "convert", str(self.source), str(output)],
+                             capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(json.loads(run.stdout), expected)
+        self.assertEqual(run.stdout, json.dumps(expected, indent=2, sort_keys=True) + "\n")
+
+    def check_result(self, result, target, count):
+        output = self.root / "output"
+        self.write_pack(result)
+        self.convert(output)
+        recipe = output / "src/generated/main/resources/data/example/recipe/synthetic_recipe.json"
+        self.assertEqual(json.loads(recipe.read_bytes()), {"type": "minecraft:crafting_shapeless",
+                         "ingredients": ["minecraft:black_dye"], "result": {"id": target, "count": count}})
+
+    def test_modern_red_dye(self):
+        self.check_result({"item": "minecraft:red_dye"}, "minecraft:red_dye", 1)
+
+    def test_legacy_red_dye(self):
+        self.check_result({"item": "minecraft:dye", "data": 1}, "minecraft:red_dye", 1)
+
+    def test_red_dye_preserves_count(self):
+        for n, result in enumerate(({"item": "minecraft:red_dye", "count": 2},
+                                    {"item": "minecraft:dye", "data": 1, "count": 64})):
+            with self.subTest(result=result):
+                self.check_result(result, "minecraft:red_dye", (2, 64)[n])
+
+    def test_black_dye_is_unchanged(self):
+        self.check_result({"item": "minecraft:black_dye"}, "minecraft:black_dye", 1)
+
+    def test_unrecognized_result_is_not_written(self):
+        output = self.root / "output"
+        black = {"item": "minecraft:black_dye"}
+        self.write_pack(black)
+        self.convert(output)
+
+        def snapshot():
+            return {p.relative_to(output): p.read_bytes() for p in output.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        unsupported = "unsupported result fields: data"
+        bounds = "result count must be an integer from 1 to the target stack limit"
+        for changes, reason in (
+            ({"result": {"item": "minecraft:dye"}}, "unresolved item: minecraft:dye"),
+            *[({"result": {"item": "minecraft:dye", "data": value}}, unsupported)
+              for value in (0, 2, 16, True, "1", 1.0, None)],
+            ({"result": {"item": "dye", "data": 1}}, unsupported),
+            ({"result": {"item": "example:dye", "data": 1}}, unsupported),
+            ({"result": {"item": "minecraft:red_dye", "data": 1}}, unsupported),
+            ({"result": {"item": "minecraft:black_dye", "data": 1}}, unsupported),
+            ({"result": {"item": "minecraft:dye", "data": 1, "tag": "ignored"}},
+             "unsupported result fields: data, tag"),
+            ({"result": {"item": "minecraft:dye", "data": 1, "count": 65}}, bounds),
+            ({"result": {"item": "minecraft:red_dye", "count": True}}, bounds),
+            ({"ingredients": [{"item": "minecraft:dye", "data": 1}]}, "unsupported ingredient fields: data"),
+        ):
+            with self.subTest(changes=changes):
+                self.write_pack(black, rejected=changes)
+                self.convert(output, reason)
+                self.assertEqual(snapshot(), before)
 
 
 class RecipeLootTests(unittest.TestCase):
