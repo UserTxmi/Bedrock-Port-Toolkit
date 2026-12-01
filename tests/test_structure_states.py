@@ -36,6 +36,29 @@ class StructureStateTests(unittest.TestCase):
                 self.manual(states.translate_palette_entry(name, values, resolve_custom=unexpected_lookup), None,
                             f"{name}: no verified vanilla block rule")
 
+    def test_polished_tuff_slab_requires_an_observed_vertical_half(self):
+        name = "minecraft:polished_tuff_slab"
+        key = "minecraft:vertical_half"
+        for half in ("bottom", "top"):
+            for rotation in (0, 90, 180, 270):
+                self.automatic(states.translate_palette_entry(name, {key: half}, rotation=rotation),
+                               "vanilla_slab", name, {"type": half, "waterlogged": "false"})
+        for values in ({}, {key: "double"}, {key: "bottom", "extra": 0}, {key: 0}):
+            self.manual(states.translate_palette_entry(name, values), "vanilla_slab",
+                        f"{name}: expected only {key}=bottom/top")
+        self.manual(states.translate_palette_entry("minecraft:polished_tuff_double_slab", {}), None,
+                    "minecraft:polished_tuff_double_slab: no verified vanilla block rule")
+
+    def test_closed_barrel_facing_rotates_horizontally_only(self):
+        name = "minecraft:barrel"
+        for source, facing in enumerate(("down", "up", "east", "west", "north", "south")):
+            values = {"facing_direction": source, "open_bit": 0}
+            self.automatic(states.translate_palette_entry(name, values, rotation=90),
+                           "vanilla_barrel", name, {"facing": facing, "open": "false"})
+        for values in ({}, {"facing_direction": 6, "open_bit": 0}, {"facing_direction": 1, "open_bit": 1}):
+            self.manual(states.translate_palette_entry(name, values), "vanilla_barrel",
+                        f"{name}: expected facing_direction=0..5 and open_bit=0 only")
+
     def test_stone_rejects_legacy_stone_type_even_for_plain_stone(self):
         for variant in ("stone", "granite", "granite_smooth", "diorite", "diorite_smooth",
                         "andesite", "andesite_smooth"):

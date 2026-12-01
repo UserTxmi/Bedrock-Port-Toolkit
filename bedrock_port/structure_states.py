@@ -7,9 +7,10 @@ from .block_rules import _block_id
 
 _STATELESS = frozenset(f"minecraft:{name}" for name in (
     "air", "stone", "blackstone", "obsidian", "crying_obsidian", "chiseled_tuff",
-    "chiseled_tuff_bricks", "polished_tuff", "tuff_bricks",
+    "chiseled_tuff_bricks", "polished_tuff", "tuff_bricks", "enchanting_table",
 ))
 _CARDINAL = ("north", "east", "south", "west")
+_FACING_DIRECTION = ("down", "up", "north", "south", "west", "east")
 # block_rules proves the rotations of these six placement faces for native pillars.
 _FACE_AXIS = {"east": "x", "west": "x", "up": "y", "down": "y", "north": "z", "south": "z"}
 
@@ -54,6 +55,10 @@ def _rotate_axis(axis: str, turns: int) -> str:
     return axis
 
 
+def _rotate_facing(facing: str, turns: int) -> str:
+    return _CARDINAL[(_CARDINAL.index(facing) + turns) % 4] if facing in _CARDINAL else facing
+
+
 def _stateless(name: str, states: Mapping[str, object], family: str, java_id: str) -> PaletteTranslation:
     if states:
         return PaletteTranslation(family, reason=f"{name}: expected no states")
@@ -88,9 +93,23 @@ def translate_palette_entry(name: str, states: Mapping[str, object], *, rotation
         key = "minecraft:cardinal_direction"
         facing = states.get(key)
         if states.keys() == {key} and facing in _CARDINAL:
-            rotated = _CARDINAL[(_CARDINAL.index(facing) + turns) % 4]
+            rotated = _rotate_facing(facing, turns)
             return PaletteTranslation(family, JavaBlockState(name, {"facing": rotated}))
         return PaletteTranslation(family, reason=f"{name}: expected only {key}=north/east/south/west")
+    if name == "minecraft:barrel":
+        facing, opened = states.get("facing_direction"), states.get("open_bit")
+        if (states.keys() == {"facing_direction", "open_bit"} and type(facing) is int
+                and 0 <= facing < len(_FACING_DIRECTION) and type(opened) is int and opened == 0):
+            return PaletteTranslation("vanilla_barrel", JavaBlockState(name, {
+                "facing": _rotate_facing(_FACING_DIRECTION[facing], turns), "open": "false",
+            }))
+        return PaletteTranslation("vanilla_barrel", reason=f"{name}: expected facing_direction=0..5 and open_bit=0 only")
+    if name == "minecraft:polished_tuff_slab":
+        key = "minecraft:vertical_half"
+        half = states.get(key)
+        if states.keys() == {key} and half in ("bottom", "top"):
+            return PaletteTranslation("vanilla_slab", JavaBlockState(name, {"type": half, "waterlogged": "false"}))
+        return PaletteTranslation("vanilla_slab", reason=f"{name}: expected only {key}=bottom/top")
     if name.startswith("minecraft:"):
         return PaletteTranslation(None, reason=f"{name}: no verified vanilla block rule")
 

@@ -116,7 +116,7 @@ def export_structures(plan, source, output, *, rotation):
             reason = f"conflicting Java structure output: {entry.id}"
         else:
             raw = templates[key]
-            structure = plan_structure(raw, rotation, _deny_custom)
+            structure = plan_structure(raw, rotation, _deny_custom, allow_block_entities=False)
             reason = structure.get("reason")
             if reason is None:
                 namespace, name = entry.id.split(":", 1)

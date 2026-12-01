@@ -1,9 +1,16 @@
 """Original fixtures for the standalone Bedrock feature translator."""
 from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from bedrock_port.structure_states import JavaBlockState
 from bedrock_port.world_features import translate_feature
+from tests.fixtures import _bytes, _uuid
+from tests.structure_fixture import encode_structure
 
 
 def definition(kind, **fields):
@@ -21,6 +28,83 @@ def resolve_block(name, states):
     if name == "minecraft:bone_block" and states == {"deprecated": 0, "pillar_axis": "y"}:
         return JavaBlockState(name, {"axis": "y"})
     return None
+
+
+class WorldBlockMappingCliTests(unittest.TestCase):
+    def test_named_mappings_are_scoped_to_supported_predicates_and_defaults(self):
+        with TemporaryDirectory() as temp:
+            source, output = (Path(temp) / name for name in ("source", "java"))
+
+            def write(path, data):
+                target = source / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(_bytes(data))
+
+            def snapshot(root):
+                return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+            write("manifest.json", {"format_version": 2, "header": {
+                "name": "Predicate Lab", "description": "Synthetic", "uuid": _uuid(172), "version": [1, 0, 0],
+                "min_engine_version": [1, 26, 0],
+            }, "modules": [{"type": "data", "uuid": _uuid(173), "version": [1, 0, 0]}]})
+            write("structures/example/layout.mcstructure", encode_structure((1, 1, 1),
+                  [("minecraft:stone", {})], {(0, 0, 0): 0}))
+            names = ["minecraft:grass", "minecraft:deadbush", "minecraft:diamond_block"]
+            write("features/layout.json", {"format_version": "1.21.60", "minecraft:structure_template_feature": {
+                "description": {"identifier": "example:layout_check"}, "structure_name": "example:layout",
+                "facing_direction": "south", "constraints": {"block_intersection": {"block_allowlist": names}},
+            }})
+            common = {"enforce_placement_rules": False, "enforce_survivability_rules": False, "places_block": "stone"}
+            for filename, fields in (
+                ("matches", {"places_block": "diamond_block", "may_replace": names}),
+                ("snow", {"places_block": "snow_layer", "may_replace": ["air"], "may_attach_to": {"bottom": ["grass_block"]}}),
+                ("grass_placement", {"places_block": "grass", "may_replace": ["air"]}),
+                ("deadbush_placement", {"places_block": "deadbush", "may_replace": ["air"]}),
+                ("grass_state", {"may_replace": [{"name": "grass", "states": {"snowy": True}}]}),
+                ("deadbush_state", {"may_replace": [{"name": "deadbush", "states": {"age": 0}}]}),
+                ("diamond_state", {"may_replace": [{"name": "diamond_block", "states": {"variant": 0}}]}),
+                ("structure_only", {"may_replace": ["enchanting_table"]}),
+                ("custom_lookalike", {"may_replace": ["other:diamond_block"]}),
+            ):
+                document = definition("single_block_feature", **(common | fields))
+                document["minecraft:single_block_feature"]["description"]["identifier"] = f"example:{filename}"
+                write(f"features/{filename}.json", document)
+
+            before = snapshot(source)
+            args = [sys.executable, "-B", "-m", "bedrock_port", "convert", str(source), str(output)]
+            for _ in range(2):
+                result = subprocess.run(args, text=True, capture_output=True, encoding="utf-8")
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                report = json.loads(result.stdout)
+                self.assertEqual(result.stdout, json.dumps(report, indent=2, sort_keys=True) + "\n")
+                self.assertEqual(report["counts"], {"planned": 4, "emitted": 4, "unsupported": 7})
+                rows = {e["id"]: e for e in report["inventory"]["entries"]}
+                for name, field, block in (
+                    ("grass_placement", "places_block", "minecraft:grass"),
+                    ("deadbush_placement", "places_block", "minecraft:deadbush"),
+                    ("grass_state", "may_replace[0]", "minecraft:grass"),
+                    ("deadbush_state", "may_replace[0]", "minecraft:deadbush"),
+                    ("diamond_state", "may_replace[0]", "minecraft:diamond_block"),
+                    ("structure_only", "may_replace[0]", "minecraft:enchanting_table"),
+                    ("custom_lookalike", "may_replace[0]", "other:diamond_block"),
+                ):
+                    self.assertEqual(rows[f"example:{name}"]["reason"], f"{field}: unresolved block {block}")
+                    self.assertFalse(list(output.rglob(f"{name}.json")))
+                self.assertEqual(snapshot(source), before)
+
+            targets = ["minecraft:grass_block", "minecraft:dead_bush", "minecraft:diamond_block"]
+            feature_dir, = {p.parent for p in output.rglob("layout_check.json")}
+            layout = json.loads((feature_dir / "layout_check.json").read_bytes())
+            self.assertEqual(layout["block_allowlist"], targets)
+            match, = json.loads((feature_dir / "matches.json").read_bytes())["features"]
+            self.assertEqual(match["feature"]["targets"][0]["state"], "minecraft:diamond_block")
+            self.assertEqual(match["placement"][0]["predicate"], {"type": "minecraft:matching_blocks", "blocks": targets})
+            snow, = json.loads((feature_dir / "snow.json").read_bytes())["features"]
+            self.assertEqual(snow["feature"]["targets"][0]["state"],
+                             {"id": "minecraft:snow", "properties": {"layers": "1"}})
+            self.assertEqual(snow["placement"][0]["predicate"]["predicates"][1], {
+                "type": "minecraft:matching_blocks", "offset": [0, -1, 0], "blocks": ["minecraft:grass_block"],
+            })
 
 
 class WorldFeatureTests(unittest.TestCase):

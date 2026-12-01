@@ -31,6 +31,7 @@ class BedrockStructure:
     origin: Position
     palette: tuple[BedrockState, ...]
     cells: tuple[Cell, ...]
+    block_entities: tuple[tuple[Position, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -171,18 +172,70 @@ def _block_state(entry, index):
     name = _value(entry, "name", _STRING, "TAG_String")
     version = _value(entry, "version", _INT, "TAG_Int")
     states = {}
-    for key, (tag, value) in _value(entry, "states", _COMPOUND, "TAG_Compound").items():
+    raw_states = _value(entry, "states", _COMPOUND, "TAG_Compound")
+    if name == "minecraft:barrel" and any(
+        key in raw_states and raw_states[key][0] != tag
+        for key, tag in (("facing_direction", _INT), ("open_bit", _BYTE))
+    ):
+        raise StructureError(f"{label}: barrel facing_direction must be TAG_Int and open_bit must be TAG_Byte")
+    for key, (tag, value) in raw_states.items():
         if tag not in (_BYTE, _INT, _STRING):
             raise StructureError(f"{label}.states[{key!r}] must be TAG_Byte, TAG_Int, or TAG_String")
         states[key] = value
     return BedrockState(name, states, version)
 
 
-def decode_mcstructure(raw: bytes) -> BedrockStructure:
+_BLOCK_ENTITY_IDS = {"Barrel": "minecraft:barrel", "EnchantTable": "minecraft:enchanting_table"}
+
+
+def _local_position(offset, height, depth):
+    x, rest = divmod(offset, height * depth)
+    y, z = divmod(rest, depth)
+    return x, y, z
+
+
+def _position_entities(records, primary, palette, size, origin):
+    _, height, depth = size
+    volume = prod(size)
+    entities = []
+    for key, (tag, record) in records.items():
+        if (not key.isascii() or not key.isdecimal() or len(key) > len(str(volume - 1))
+                or str(offset := int(key)) != key or offset >= volume):
+            raise StructureError("invalid block_position_data index")
+        label = f"block_position_data[{offset}]"
+        index, = struct.unpack_from("<i", primary, offset * 4)
+        if index == -1:
+            raise StructureError(f"{label}: no primary block")
+        if tag != _COMPOUND or record.keys() != {"block_entity_data"} or record["block_entity_data"][0] != _COMPOUND:
+            raise StructureError(f"{label}: expected only block_entity_data")
+        fields = record["block_entity_data"][1]
+        entity_tag, entity_id = fields.get("id", (_END, None))
+        if entity_tag != _STRING or entity_id not in _BLOCK_ENTITY_IDS:
+            raise StructureError(f"{label}: unsupported block entity type")
+        target = _BLOCK_ENTITY_IDS[entity_id]
+        if palette[index].name != target:
+            raise StructureError(f"{label}: {entity_id} requires {target}")
+        if fields.keys() != {"id", "x", "y", "z", "isMovable", "Items"}:
+            raise StructureError(f"{label}: unsupported {entity_id} fields")
+        if fields["isMovable"] != (_BYTE, 1):
+            raise StructureError(f"{label}: expected isMovable=1")
+        tag, items = fields["Items"]
+        if tag != _LIST or items[:2] != (_COMPOUND, 0):
+            raise StructureError(f"{label}: expected an empty TAG_Compound Items list")
+        position = _local_position(offset, height, depth)
+        # The index is local; block-entity x/y/z are in the source world frame.
+        if any(fields[k] != (_INT, local + source) for k, local, source in zip("xyz", position, origin)):
+            raise StructureError(f"{label}: block entity coordinates do not match its cell")
+        entities.append((position, target))
+    return tuple(entities)
+
+
+def decode_mcstructure(raw: bytes, *, allow_block_entities: bool = True) -> BedrockStructure:
     """Decode uncompressed Bedrock v1 with relative cells in Z-fastest order.
 
     The palette retains its original order. Cells reference that palette; -1
-    is omitted and an explicit air index remains a cell. Origin is metadata.
+    is omitted and an explicit air index remains a cell. Origin is used to
+    validate block-entity coordinates, never as an offset in the Java output.
     """
     root = _LittleEndianNBT(raw).root()
     _fields(root, "structure root", "format_version", "size", "structure_world_origin", "structure")
@@ -204,7 +257,8 @@ def decode_mcstructure(raw: bytes) -> BedrockStructure:
     _fields(palettes, "palette", "default")
     default = _value(palettes, "default", _COMPOUND, "TAG_Compound")
     _fields(default, "default palette", "block_palette", "block_position_data")
-    if _value(default, "block_position_data", _COMPOUND, "TAG_Compound"):
+    records = _value(default, "block_position_data", _COMPOUND, "TAG_Compound")
+    if records and not allow_block_entities:
         raise StructureError("block position data is not supported")
     entries = _items(default, "block_palette", _COMPOUND, "TAG_Compound")
     layers = _items(source, "block_indices", _LIST, "TAG_List")
@@ -232,10 +286,9 @@ def decode_mcstructure(raw: bytes) -> BedrockStructure:
             continue
         if not 0 <= index < len(palette):
             raise StructureError(f"primary palette index out of range at offset {offset}: {index}")
-        x, rest = divmod(offset, height * depth)
-        y, z = divmod(rest, depth)
-        cells.append(((x, y, z), index))
-    return BedrockStructure(size, origin, palette, tuple(cells))
+        cells.append((_local_position(offset, height, depth), index))
+    entities = _position_entities(records, primary, palette, size, origin)
+    return BedrockStructure(size, origin, palette, tuple(cells), entities)
 
 
 def _java_string(value):
@@ -259,7 +312,8 @@ def _java_triplet(name, values):
     return _java_list(_INT, name, 3) + struct.pack(">iii", *values)
 
 
-def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: Iterable[Cell]) -> bytes:
+def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: Iterable[Cell], *,
+                          block_entities: Mapping[Position, str] | None = None) -> bytes:
     """Encode translated states and local cells as deterministic Java 26.3 NBT.
 
     Palette order is preserved; state properties are sorted by name and cells
@@ -278,6 +332,11 @@ def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: I
         if position in positions:
             raise StructureError(f"duplicate Java cell position: {position}")
         positions[position] = index
+
+    block_entities = {} if block_entities is None else block_entities
+    for position, entity in block_entities.items():
+        if entity not in _BLOCK_ENTITY_IDS.values() or position not in positions or palette[positions[position]].name != entity:
+            raise StructureError(f"invalid Java block entity at {position}")
 
     output = BytesIO()
     with gzip.GzipFile(fileobj=output, mode="wb", filename="", mtime=0) as nbt:
@@ -300,6 +359,12 @@ def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: I
         for position in sorted(positions, key=lambda pos: (pos[1], pos[0], pos[2])):
             nbt.write(_java_triplet("pos", position))
             nbt.write(_java_field(_INT, "state", struct.pack(">i", positions[position])))
+            if position in block_entities:
+                entity = block_entities[position]
+                nbt.write(_java_field(_COMPOUND, "nbt", _java_field(_STRING, "id", _java_string(entity))))
+                if entity == "minecraft:barrel":
+                    nbt.write(_java_list(_COMPOUND, "Items", 0))
+                nbt.write(b"\0")
             nbt.write(b"\0")
         nbt.write(_java_list(_COMPOUND, "entities", 0) + b"\0")
     return output.getvalue()

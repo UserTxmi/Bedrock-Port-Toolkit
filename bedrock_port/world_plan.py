@@ -32,6 +32,8 @@ _VANILLA_DEFAULTS = {
 }
 # Whole-block identities for single-block predicates, independent of Java's snowy state.
 _SINGLE_BLOCK_MATCHES = {"minecraft:grass_block", "minecraft:dirt", "minecraft:podzol"}
+# Legacy IDs are resolved only as whole-block matches, not placement defaults.
+_PREDICATE_ALIASES = {"minecraft:grass": "minecraft:grass_block", "minecraft:deadbush": "minecraft:dead_bush"}
 # Explicit default providers only: unqualified states are not inferred from
 # legacy log/leaves aliases. Java 26.3 has these same IDs and an oak axis=y.
 _TREE_DEFAULTS = {
@@ -110,7 +112,11 @@ def _feature(definition, allowed, blocks, structures):
         if name.startswith("minecraft:"):
             if not states and name in _VANILLA_DEFAULTS:
                 return JavaBlockState(name, {})
-            return translate_palette_entry(name, states).state
+            translated = translate_palette_entry(name, states)
+            # These structure states do not certify a whole-block feature match.
+            if translated.family in {"vanilla_barrel", "vanilla_slab"} or name == "minecraft:enchanting_table":
+                return None
+            return translated.state
         target, problem = _lookup(blocks, name, allowed)
         if target is None:
             block_problem = problem
@@ -119,13 +125,19 @@ def _feature(definition, allowed, blocks, structures):
         return translate_palette_entry(name, states, resolve_custom=lambda _: CustomBlockDependency(target.id, family)).state
 
     def resolve_single_block_placement(name, states):
-        if name == "minecraft:snow_layer" and not states:
-            return JavaBlockState("minecraft:snow", {"layers": "1"})
+        if not states:
+            if name == "minecraft:snow_layer":
+                return JavaBlockState("minecraft:snow", {"layers": "1"})
+            if name == "minecraft:diamond_block":
+                return JavaBlockState(name, {})
         return resolve_block(name, states)
 
     def resolve_single_block_match(name, states):
-        if not states and name in _SINGLE_BLOCK_MATCHES:
-            return JavaBlockState(name, {})
+        if not states:
+            if name in _PREDICATE_ALIASES:
+                return JavaBlockState(_PREDICATE_ALIASES[name], {})
+            if name in _SINGLE_BLOCK_MATCHES or name == "minecraft:diamond_block":
+                return JavaBlockState(name, {})
         return resolve_block(name, states)
 
     def resolve_tree_block(name, states):

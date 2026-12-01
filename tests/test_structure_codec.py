@@ -1,13 +1,19 @@
 import gzip
 from io import BytesIO
+import json
+from pathlib import Path
 import re
 import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from bedrock_port.structure_codec import (
     BedrockState, BedrockStructure, JavaState, StructureError,
     decode_mcstructure, encode_java_structure,
 )
+from tests.fixtures import _bytes, _uuid
 
 
 def _le_int(n):
@@ -99,6 +105,110 @@ def _read_java(raw):
     return root
 
 
+def _position_record(offset, entity, xyz, *, items=_list(10, 0), extra=b"", movable=b"\1"):
+    fields = (_field(8, "id", _le_string(entity)) + _field(1, "isMovable", movable)
+              + b"".join(_field(3, k, _le_int(v)) for k, v in zip("xyz", xyz))
+              + _field(9, "Items", items) + extra + b"\0")
+    return _field(10, offset, _field(10, "block_entity_data", fields) + b"\0")
+
+
+class StructurePositionCliTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "source"
+        self.template = self.source / "structures/lab/test.mcstructure"
+        self.template.parent.mkdir(parents=True)
+        self.manifest = self.source / "manifest.json"
+        self.document = {"format_version": 2, "header": {"name": "Position Lab", "description": "Synthetic",
+                          "uuid": _uuid(172), "version": [1, 0, 0], "min_engine_version": [1, 26, 0]},
+                         "modules": [{"type": "data", "uuid": _uuid(173), "version": [1, 0, 0]}]}
+        self.manifest.write_bytes(_bytes(self.document))
+        barrel = _field(3, "facing_direction", _le_int(2)) + _field(1, "open_bit", b"\0")
+        self.palette = _list(10, 3, _state("minecraft:air") + _state("minecraft:barrel", barrel)
+                             + _state("minecraft:enchanting_table"))
+
+    def template_bytes(self, *records):
+        return _fixture(size=(2, 1, 3), primary=_int_list(-1, 1, -1, 0, -1, 2),
+                        secondary=_int_list(*([-1] * 6)), palette=self.palette,
+                        positions=b"".join(records) + b"\0")
+
+    def cli(self, mode, output, raw, rotation=90):
+        self.template.write_bytes(raw)
+        manifest = self.manifest.read_bytes()
+        result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", mode, str(self.source),
+                                 str(output), "--rotation", str(rotation)], capture_output=True, text=True,
+                                encoding="utf-8")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        report = json.loads(result.stdout)
+        self.assertEqual(result.stdout, json.dumps(report, indent=2, sort_keys=True) + "\n")
+        self.assertEqual(self.template.read_bytes(), raw)
+        self.assertEqual(self.manifest.read_bytes(), manifest)
+        return report
+
+    def test_rotates_empty_block_entities_in_lockstep_with_sparse_cells(self):
+        raw = self.template_bytes(_position_record("1", "Barrel", (-40, 72, 151)),
+                                  _position_record("5", "EnchantTable", (-39, 72, 152)))
+        for angle, size, barrel, facing, table, air in (
+            (0, [2, 1, 3], [0, 0, 1], "north", [1, 0, 2], [1, 0, 0]),
+            (90, [3, 1, 2], [1, 0, 0], "east", [0, 0, 1], [2, 0, 1]),
+            (180, [2, 1, 3], [1, 0, 1], "south", [0, 0, 0], [0, 0, 2]),
+            (270, [3, 1, 2], [1, 0, 1], "west", [2, 0, 0], [0, 0, 0]),
+        ):
+            with self.subTest(angle=angle):
+                output = self.root / str(angle)
+                report = self.cli("convert", output, raw, angle)
+                self.assertEqual(report["counts"], {"planned": 1, "emitted": 1, "unsupported": 0})
+                path, = (output / "src/generated/main/resources").rglob("*.nbt")
+                self.assertEqual(_read_java(path.read_bytes()), {
+                    "DataVersion": 5023, "size": size, "entities": [],
+                    "palette": [{"id": "minecraft:air"}, {"id": "minecraft:barrel", "properties": {
+                        "facing": facing, "open": "false",
+                    }}, {"id": "minecraft:enchanting_table"}],
+                    "blocks": sorted([{"pos": barrel, "state": 1, "nbt": {"id": "minecraft:barrel", "Items": []}},
+                                      {"pos": table, "state": 2, "nbt": {"id": "minecraft:enchanting_table"}},
+                                      {"pos": air, "state": 0}], key=lambda cell: cell["pos"]),
+                })
+
+    def test_opaque_or_inconsistent_position_data_never_emits(self):
+        output = self.root / "rejected"
+        for record, reason in (
+            (_field(10, "1", _field(9, "tick_queue_data", _list(10, 1, b"\0")) + b"\0"),
+             "block_position_data[1]: expected only block_entity_data"),
+            (_position_record("01", "Barrel", (-40, 72, 151)), "invalid block_position_data index"),
+            (_position_record("6", "Barrel", (-40, 72, 151)), "invalid block_position_data index"),
+            (_position_record("0", "Barrel", (-40, 72, 150)), "block_position_data[0]: no primary block"),
+            (_position_record("3", "Barrel", (-39, 72, 150)), "block_position_data[3]: Barrel requires minecraft:barrel"),
+            (_position_record("1", "Barrel", (0, 0, 1)), "block_position_data[1]: block entity coordinates do not match its cell"),
+            (_position_record("1", "Barrel", (-40, 72, 151), movable=b"\0"),
+             "block_position_data[1]: expected isMovable=1"),
+            (_position_record("1", "Barrel", (-40, 72, 151), items=_list(10, 1, b"\0")),
+             "block_position_data[1]: expected an empty TAG_Compound Items list"),
+            (_position_record("1", "Barrel", (-40, 72, 151), extra=_field(3, "opaque", _le_int(0))),
+             "block_position_data[1]: unsupported Barrel fields"),
+            (_position_record("1", "Sign", (-40, 72, 151)), "block_position_data[1]: unsupported block entity type"),
+        ):
+            with self.subTest(reason=reason):
+                report = self.cli("convert", output, self.template_bytes(record))
+                self.assertEqual(report["counts"], {"planned": 0, "emitted": 0, "unsupported": 1})
+                self.assertEqual(report["emitted"], [])
+                self.assertEqual(report["inventory"]["entries"][0]["reason"], reason)
+                self.assertEqual(list(output.rglob("*.nbt")), [])
+
+    def test_standalone_export_still_excludes_position_data(self):
+        self.document["modules"].append({"type": "script", "language": "javascript", "entry": "scripts/main.js",
+                                         "uuid": _uuid(174), "version": [1, 0, 0]})
+        self.manifest.write_bytes(_bytes(self.document))
+        output = self.root / "export"
+        report = self.cli("export-structures", output, self.template_bytes(
+            _position_record("1", "Barrel", (-40, 72, 151)),
+            _position_record("5", "EnchantTable", (-39, 72, 152))))
+        rejected, = report["rejected"]
+        self.assertEqual((report["status"], report["selected"], rejected["reason"], output.exists()),
+                         ("no_artifacts", [], "block position data is not supported", False))
+
+
 class StructureCodecTests(unittest.TestCase):
     def test_decodes_relative_sparse_cells_with_z_fastest_and_preserves_air(self):
         self.assertEqual(decode_mcstructure(_fixture()), BedrockStructure(
@@ -166,7 +276,7 @@ class StructureCodecTests(unittest.TestCase):
             (_fixture(secondary=_int_list(-1, 0, *([-1] * 10))), "secondary block layer is not empty at offset 1"),
             (_fixture(secondary=_int_list(-2, *([-1] * 11))), "secondary palette index out of range at offset 0: -2"),
             (_fixture(positions=_field(10, "3", _field(10, "block_entity_data", b"\0") + b"\0") + b"\0"),
-             "block position data is not supported"),
+             "block_position_data[3]: no primary block"),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(StructureError, rf"\A{re.escape(error)}\Z"):
                 decode_mcstructure(raw)

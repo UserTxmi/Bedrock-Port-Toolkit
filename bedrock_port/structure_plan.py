@@ -46,11 +46,11 @@ def structure_data(rotation):
             "nbt": "not_encoded", "fidelity": "not_verified", "worldgen": "out_of_scope"}
 
 
-def plan_structure(raw, rotation, lookup_block):
+def plan_structure(raw, rotation, lookup_block, *, allow_block_entities=True):
     """Return entry fields; only validated, pack-visible registrations reach the state resolver."""
     data = structure_data(rotation)
     try:
-        source = decode_mcstructure(raw)
+        source = decode_mcstructure(raw, allow_block_entities=allow_block_entities)
         size = rotate_size(source.size, rotation)
         data.update(source_size=list(source.size), size=list(size))
         if not source.cells:
@@ -97,7 +97,9 @@ def plan_structure(raw, rotation, lookup_block):
         if failures:
             return {"data": data, "reason": "; ".join(failures), "manual": not unsupported}
         cells = ((rotate_position(pos, source.size, rotation), remap[index]) for pos, index in source.cells)
-        nbt = encode_java_structure(size, palette, cells)
+        block_entities = {rotate_position(pos, source.size, rotation): entity
+                          for pos, entity in source.block_entities}
+        nbt = encode_java_structure(size, palette, cells, block_entities=block_entities)
     except StructureError as exc:
         return {"data": data, "reason": str(exc)}
     data["nbt"] = "encoded"
