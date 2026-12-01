@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.7.4
+
+- Normal structure conversion supports dry top and bottom polished tuff slabs,
+  closed empty barrels, and unnamed enchanting tables with supported position
+  records. Standalone export from script-blocked packs still excludes position
+  data and custom palettes. Selected worldgen predicates gain whole-block
+  aliases for legacy grass and dead bush, plus stateless diamond block.
+- Template features support random cardinal facing when explicit or omitted.
+  Feature rules accept `xyz` for independent fixed or uniform heights, not
+  heightmaps that depend on scattered X/Z. Custom biome registration does not
+  enable normal Overworld selection.
+- Behavior profiles accept `1.21.40` and `1.21.70` under the existing gates and
+  map bounded retaliation, player gaze and idle gaze. Native mobs still
+  require supported bindings and components; summonability does not establish
+  natural spawning, Bedrock timing, or rendering equivalence.
+- Shapeless recipes preserve counts for modern `minecraft:red_dye` and the
+  exact legacy result `minecraft:dye` with integer `data: 1`. No general dye
+  metadata or recipe-book unlock translation was added.
+- Standalone model exports preserve per-face `source_material_instances`
+  labels without resolving texture or material bindings. Native generation
+  for labeled models is unchanged. `inspect --unified` and `plan-port` report
+  bounded stair candidates and collision conflicts without native emission.
+- CI retains the existing checks and adds independently authored
+  [Position Lab](tests/structure_position_probe_assets/README.md),
+  [red dye](tests/red_dye_probe_assets/README.md),
+  [Hinge goals](tests/behavior_probe_assets/README.md), and
+  [Frontier variants](tests/frontier_probe_assets/README.md) probes for
+  Minecraft Java 26.3 / Fabric. These fixtures exercise supported subsets,
+  not whole-add-on parity.
+
+### Issue evidence and release gates
+
+| Issues | Disposition |
+| --- | --- |
+| [#4](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/4), [#10](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/10) | Partial. The authored position, slab and single-block predicate tests passed; unsupported position data, palette/dependency blockers and original-pack conversion remain unresolved. |
+| [#9](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/9) | Open. Existing path-scoped `//` support is unchanged; `/* … */` is still rejected and needs Bedrock evidence. |
+| [#11](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/11), [#12](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/12) | Partial. Authored matched Java worlds check template orientation and bounded underground placement; they do not establish original-pack placement or branchless-tree runtime behavior. |
+| [#13](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/13), [#14](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/14) | Partial. The authored mob passed the server goal tests and the newer formats are accepted within the subset; unsupported goal variants and reporting-pack native blockers remain. |
+| [#15](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/15) | The reported shapeless result case has a passing independent Java recipe oracle; ready for closure review after candidate validation. |
+| [#16](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/16) | The authored stair candidate and half-height collision conflict are reported without emission. Ready for closure review of the reporting-only request after candidate validation; native shape conversion remains deferred. |
+
+No sealed release candidate has been validated. Same-input coverage and timing
+against v0.7.3, replay of affected checks at the final SHA, and production JAR
+contents, checksum, and tag provenance at that SHA remain release gates.
+
 ## 0.7.3
 
 - Add `capabilities` and `inspect --unified` for command discovery and

@@ -1,5 +1,8 @@
 import json
 from pathlib import Path
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +21,46 @@ _ADVANCED_NAMES = (
     "recipe_furnace/enamelworks/fire_tile",
 )
 _ADVANCED_CASES = tuple(f'<testcase name="bedrock_port_gametest:{name}"/>' for name in _ADVANCED_NAMES)
+
+
+class WorkflowProbeTests(unittest.TestCase):
+    def test_added_probe_steps_use_discoverable_commands_and_valid_bash(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        steps = dict(re.findall(r"^      - name: ([^\n]+)\n(?:(?:^        [^\n]+\n)*?)"
+                                r"^        run: \|\n((?:^          [^\n]*\n)+)", workflow, re.M))
+        bash = shutil.which("bash")
+        for name, module, modes, flag in (
+            ("Verify Position Lab block entities and predicates", "structure_position_probe",
+             {"build", "prepare", "check"}, None),
+            ("Verify red dye crafting with an independent oracle", "red_dye_probe",
+             {"build", "prepare", "check"}, "--oracle"),
+            ("Verify Hinge observation and retaliation", "behavior_probe",
+             {"build", "run", "check"}, "--goals"),
+            ("Verify Frontier Survey random and default orientation", "frontier_probe",
+             {"build", "source", "run", "check"}, "--variant"),
+        ):
+            with self.subTest(step=name):
+                self.assertTrue(name in steps, f"Missing workflow step: {name}")
+                script = steps[name]
+                if bash:
+                    result = subprocess.run([bash, "-n"], input=script, capture_output=True, text=True)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                commands = [shlex.split(line) for line in script.replace("\\\n", " ").splitlines()
+                            if f"python -B -m tests.{module} " in line]
+                self.assertEqual({command[command.index("-m") + 2] for command in commands}, modes)
+                for command in commands:
+                    module_index = command.index("-m")
+                    executable = command[module_index:module_index + 3]
+                    result = subprocess.run([sys.executable, "-B", *executable, "--help"], cwd=root,
+                                            capture_output=True, text=True)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertTrue(result.stdout.startswith("usage: "))
+                    options = {arg.removesuffix(";") for arg in command[module_index + 3:] if arg.startswith("--")}
+                    for option in options:
+                        self.assertIn(option, result.stdout)
+                    if flag and (flag != "--oracle" or executable[-1] == "check"):
+                        self.assertIn(flag, options)
 
 
 class BuildVerificationTests(unittest.TestCase):

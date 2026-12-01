@@ -44,6 +44,13 @@ including directories and members of nested `.mcpack` archives. Size limits
 are unchanged: 16 MiB per member and 128 MiB total, using uncompressed ZIP
 member sizes. The top-level archive file also cannot exceed 128 MiB.
 
+Bedrock line comments (`//`) remain accepted only in selected definition
+files: BP animations, animation controllers, entities, items, loot tables
+and spawn rules; RP animations, animation controllers and the exact
+`textures/item_texture.json`, `textures/terrain_texture.json` and
+`textures/flipbook_textures.json` files. Block comments (`/* … */`) and
+comments in manifests are not accepted; v0.7.4 does not broaden parsing.
+
 The 0.3.1 regression tests exercise `inspect` with a synthetic add-on in
 unpacked, flat `.mcaddon`, and nested `.mcpack` layouts, and check the entry
 limit. No proprietary add-on was tested.
@@ -59,8 +66,11 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   Wearable items retain the equipment slot, not worn visuals. Nonzero
   protection requires manual conversion because the damage reduction formulas
   differ. Custom mining and combat behavior need manual Java rules.
-- A shapeless recipe with a validated item unlock can be crafted, but
-  preserving its recipe-book unlock requires manual implementation.
+- In v0.7.4, supported shapeless crafting results can use `minecraft:red_dye`
+  or the exact legacy pair `{"item":"minecraft:dye","data":1}`. The result
+  count is preserved (1–64, default 1). Legacy metadata is not translated
+  for ingredients, unlocks, shaped recipes, or furnace recipes. Preserving
+  recipe-book unlocks still requires manual implementation.
 - Block loot supports fixed or ranged pool rolls, weighted item entries, and
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
@@ -128,6 +138,18 @@ registrations and matching resource paths become `review_validate_existing`
 work, not completed prerequisites; conflicts are held for manual resolution.
 No command in this workflow writes to the host. For the supported one-callback
 staging workflow, see [Stage Java for an existing Fabric project](#stage-java-for-an-existing-fabric-project).
+
+### Read shape candidates as evidence, not conversions
+
+In v0.7.4, `inspect --unified` and `plan-port` can include a `shape_candidates`
+list, even without `--details`. The bounded stair diagnostic requires both
+placement traits and a uniquely resolved source model whose cuboids form a
+straight step. It names `StairBlock` as a candidate, records whether the base
+collision box conflicts with the model or remains unverified, and lists
+remaining blockers and validation steps. A half-height collider can omit
+an upper tread; a full box can fill the recess. This does not validate
+Bedrock traversal, corners, or waterlogging, and it does not change what
+`convert` emits or install anything in a host.
 
 ## Analyze scripts, generate a native mechanic, or export a callback
 
@@ -303,8 +325,13 @@ geometry subset gains versions `1.21.0` and `1.26.0` alongside `1.12.0`
 and `1.16.0`. It accepts single-axis planes and explicit per-face UV
 rectangles with signed spans; fractional sizes are supported for per-face
 geometry, not box UVs. Undeclared faces are omitted for per-face geometry.
-Legacy geometry, meshes, per-face UV rotation and material assignments, and
-model or texture variants are not translated.
+In v0.7.4, `export-models` preserves nonblank per-face `material_instance`
+labels as `source_material_instances`, keyed by normalized face direction.
+These are original source labels, not resolved texture paths or Java material
+slots. They do not establish transparency, culling, or visual equivalence.
+Native entity generation still rejects labeled geometry. Legacy geometry,
+meshes, per-face UV rotation, material binding, and model or texture variants
+are not translated.
 
 `export-animations` and `generate-entity` accept `1.10.0` alongside
 `1.8.0` and unversioned clips. Translation, rotation, and scale support
@@ -417,12 +444,23 @@ and supported pushability settings. It uses basic terrestrial movement and
 native ground pathfinding, with bounded goals for random strolling, exact
 vanilla cow or player targeting, tracked melee, and following players holding
 wheat. Holding wheat is a passive response (temptation), not feeding, item
-consumption, or a right-click interaction. General family filters, neutral
-retaliation logic, ranged attacks, aquatic or aerial navigation, natural spawn
-rules, direct interactions, nonempty component groups and entity events, and
-scripts are not translated. The generated mob is summonable, not naturally
-spawned. Issues #4 and #9 remain pending; the v0.7.0 mechanic generator is
-separate and does not extend `generate-mob`.
+consumption, or a right-click interaction. In v0.7.4, behavior formats
+`1.21.40` and `1.21.70` pass the same component, event, dependency and
+binding gates as earlier formats. Supported new goals are:
+
+- `hurt_by_target` without filters, owner behavior or same-type alerting.
+- `look_at_player` with priority, positive range up to 16 blocks and
+  probability in `[0, 1]`; it does not acquire a combat target.
+- Priority-only `random_look_around`: a stationary horizontal glance within
+  ±30° for 2–4 seconds, with Java trigger timing.
+
+Unsupported fields and goals competing for the same selector flag at the
+same priority are reported. These mappings do not reproduce Bedrock
+scheduling. General family filters, broader retaliation logic, ranged
+attacks, aquatic or aerial navigation, natural spawn rules, direct
+interactions, nonempty component groups and entity events, and scripts are
+not translated. The generated mob is summonable, not naturally spawned.
+The v0.7.0 mechanic generator remains separate.
 
 ### Validate the Hinge behavior fixture
 
@@ -442,7 +480,11 @@ pursuit on the native model-feature draw path, against the authored offsets
 and native walk phase. This is not a framebuffer, animation-event, or full-loop
 seam check. The original fixture establishes a runtime check for the supported
 subset, not Bedrock parity or a same-input coverage delta against v0.5.2 on
-private add-ons. These release checks use only original fixture assets.
+private add-ons. CI also runs the separate Hinge `--goals` variant from the
+same [probe instructions](tests/behavior_probe_assets/README.md#observation-and-retaliation-13--14).
+Its three server tests check retaliation priority without alerting an unhurt
+neighbor, in-range player gaze without a combat target, and idle gaze against
+a matched mob without that goal. They do not test client rendering.
 
 ## Convert structures
 
@@ -459,16 +501,25 @@ coordinates and supported axis/facing states are rotated before emission.
 The converter supports format-1 structures with a primary block layer and an
 empty secondary layer. It preserves explicit air and omitted cells. Palette
 rules cover selected vanilla blocks (such as stone, bone blocks, and carved
-pumpkins) and pack-visible converted custom cubes and pillars. Missing
-dependencies and unrecognized states require manual work. Malformed NBT,
-populated secondary layers, entities, and block-entity data are not converted.
-Check the report for each entry's reason.
+pumpkins), top and bottom polished tuff slabs without waterlogging, and
+pack-visible converted custom cubes and pillars. Normal conversion accepts
+position records only for closed, empty barrels and unnamed enchanting tables
+with the expected Bedrock fields. Their NBT stays attached to the same block
+as it rotates. Inventories with items, tick queues, other block-entity fields,
+entities, populated secondary layers, and malformed NBT are rejected. Missing
+dependencies and unrecognized states require manual work. Check the report for
+each entry's reason.
 
 NBT emission is not proof of placement. Generated server GameTests check that
 Minecraft loads and places eligible templates (at most 16 blocks per axis).
 The independent Structure Lab oracle also checks specific coordinates, block
-states, and air versus omitted cells. These checks do not establish fidelity
-for arbitrary templates or natural structure spawning.
+states, and air versus omitted cells. The independent
+[Position Lab probe](tests/structure_position_probe_assets/README.md) checks
+loaded NBT and placed block entities, dry slab halves, and air/omission
+controls at 0° and 90°. It also checks the new whole-block predicates in
+configured single-block features, not template intersection at runtime.
+Neither structure oracle establishes fidelity for arbitrary templates or
+natural structure spawning.
 
 ### Export standalone structure templates
 
@@ -500,24 +551,37 @@ the export.
 
 ### Compare conversion coverage and time
 
-From this checkout, supply trusted local source trees for v0.2.0 and the candidate:
+From this checkout, supply clean, distinct trusted source trees and their full
+commit SHAs. For a v0.7.4 release comparison, use the commit behind `v0.7.3`
+as the baseline and the final release candidate commit as the other revision:
 
 ```sh
-python -B -m tools.compare_versions ADDON --baseline OLD_DIR --baseline-id v0.2.0 --candidate NEW_DIR --candidate-id COMMIT --runs 3
+python -B -m tools.compare_versions ADDON --baseline OLD_DIR --baseline-id BASE_SHA --candidate NEW_DIR --candidate-id CANDIDATE_SHA --runs 3
 ```
 
-The JSON reports automatic, manual, unsupported, and emitted counts on the same
-input and denominator, both overall and for structures. Missing entries count
-as unsupported. It also reports the change in automatic coverage in percentage
-points and median elapsed conversion time, excluding Gradle and Minecraft.
+Verify the checkout and input hashes before and after each comparison. The JSON
+reports automatic, manual, unsupported, and emitted counts on the same input and
+denominator, both overall and for structures. Missing entries count as
+unsupported. It also reports the change in automatic coverage in percentage
+points and median elapsed conversion time, excluding Gradle and Minecraft. A
+comparison does not validate runtime behavior or production JAR provenance.
 
 ## Convert and validate world generation
 
 The converter emits Java 26.3 configured features for supported ore veins and
-simple single-block placement. Supported feature rules attach them to reviewed
-vanilla Overworld or desert biomes, with bounded attempt counts, uniform chunk
-scatter, and supported height or heightmap placement. Bedrock and Java can
-produce different positions, vein shapes, and densities from the same seed.
+simple single-block placement. Single-block and template intersection predicates
+match legacy `minecraft:grass` and `minecraft:deadbush` as whole Java blocks
+(`minecraft:grass_block` and `minecraft:dead_bush`); these aliases are not
+placement defaults. Stateless `minecraft:diamond_block` is accepted in those
+predicates and as the placed block for single-block features. Supported feature
+rules attach them to reviewed vanilla Overworld or desert biomes, with bounded
+attempt counts, uniform chunk scatter, and supported height or heightmap
+placement. In v0.7.4, `xyz` evaluation order is accepted for independent
+fixed or uniform heights, not for heightmaps that depend on scattered X/Z.
+The existing `underground_pass` mapping targets Java `UNDERGROUND_ORES`;
+`first_pass`, `before_surface_pass`, and `final_pass` remain manual. Bedrock
+and Java can produce different positions, vein shapes, and densities from the
+same seed.
 
 Version 0.4.1 also emits bounded trees and feature compositions as partial
 conversions (`compatibility: manual`, `status: planned` when emitted):
@@ -550,10 +614,12 @@ Version 0.4.2 adds three bounded mappings:
   terrain, surfaces, and mob spawns are not recreated.
 - **Conditional template placement:** supported `structure_template_feature`
   rules can place a resolved Java NBT template during decoration. The subset
-  uses fixed cardinal facing and supports grounded, unburied, whole-block
-  intersection, and bounded nearby-site checks. It assumes a south-facing
-  authored template and uses Java site and anchor rules; Bedrock facing,
-  search order, and seed parity are not established.
+  supports grounded, unburied, whole-block intersection, and bounded
+  nearby-site checks. It supports fixed cardinal facing and, in v0.7.4,
+  chooses a random cardinal orientation per attempt for explicit `random`
+  or omitted facing. It assumes a south-facing authored template and uses
+  Java site and anchor rules; Bedrock search order, anchor behavior, and
+  seed parity are not established.
 - **Branchless trees:** bounded, unit-width and unit-scale `fancy_trunk` with
   zero branch controls maps to a straight Java trunk as a partial conversion.
   Branching and foliage altitude are not reproduced.
@@ -620,9 +686,12 @@ CI also runs the original [Frontier Survey fixture](tests/frontier_probe_assets/
 using the warmed Gradle home and fresh candidate/control worlds. It checks
 that two rules decorate only the selected custom biome in test-only fixed-biome
 dimensions, and that the rotated template generates naturally in the normal
-Overworld with the expected geometry and support. It does not test natural
-custom-biome selection in the Overworld, placement that succeeds only after a
-nearby-site search, or private add-on coverage.
+Overworld with the expected geometry and support. Separate `random` and
+`omitted` runs each require at least two natural cardinal orientations and
+verify an `xyz` underground marker at Y = −40…−36 in matched worlds. These
+checks do not test natural custom-biome selection in the Overworld,
+placement that succeeds only after a nearby-site search, branchless tree
+generation, or private add-on coverage.
 
 ## Validate original fixtures
 
@@ -669,6 +738,12 @@ done
 For each rotation the verifier requires exactly two passing placement tests and
 two passing oracle tests. The production JAR must contain only the two expected
 structure templates, with no test mod, oracle, or test arena.
+
+The [red dye probe](tests/red_dye_probe_assets/README.md) supplements the
+generated crafting tests with independent recipe-ID GameTests for modern red
+dye, legacy result count, black dye, nonmatching input, and absence of the
+invalid-metadata recipe. CI also checks that the recipe JAR excludes the
+oracle. This does not validate a crafting UI or recipe-book unlock behavior.
 
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records

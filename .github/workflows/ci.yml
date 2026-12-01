@@ -52,6 +52,36 @@ jobs:
             gradle -p "$output" -I "$overlay/overlay.gradle" build runGameTest
             python -B -m tools.verify_structure_build "$output"
           done
+      - name: Verify Position Lab block entities and predicates
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.structure_position_probe build "$scratch/position.mcaddon"
+          for rotation in 0 90; do
+            output="$scratch/position-$rotation"
+            overlay="$scratch/oracle-$rotation"
+            python -B -m bedrock_port convert "$scratch/position.mcaddon" "$output" --rotation "$rotation"
+            python -B -m tests.structure_position_probe prepare "$output" "$overlay" "$rotation"
+            gradle --offline --no-daemon --max-workers=2 --console=plain -p "$output" \
+              -I "$overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+              -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+              -Porg.gradle.java.installations.auto-detect=false build runGameTest
+            python -B -m tests.structure_position_probe check "$output"
+          done
+      - name: Verify red dye crafting with an independent oracle
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.red_dye_probe build "$scratch/red-dye.mcpack"
+          python -B -m bedrock_port convert "$scratch/red-dye.mcpack" "$scratch/candidate"
+          python -B -m tests.red_dye_probe prepare "$scratch/candidate" "$scratch/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.red_dye_probe check "$scratch/candidate" --oracle
       - name: Verify natural ore generation in fresh Overworld chunks
         timeout-minutes: 12
         shell: bash
@@ -100,6 +130,24 @@ jobs:
             exit 1
           fi
           python -B -m tests.frontier_probe check "$scratch/evidence"
+      - name: Verify Frontier Survey random and default orientation
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          for variant in random omitted; do
+            scratch=$(mktemp -d)
+            python -B -m tests.frontier_probe build "$scratch/bedrock" --variant "$variant"
+            python -B -m bedrock_port convert "$scratch/bedrock" "$scratch/candidate" > "$scratch/conversion.json"
+            python -B -m tests.frontier_probe source "$scratch/candidate" --variant "$variant"
+            if ! python -B -m tests.frontier_probe run "$scratch/candidate" "$scratch/evidence" \
+              --cache "$GRADLE_USER_HOME" --variant "$variant"; then
+              for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+                if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+              done
+              exit 1
+            fi
+            python -B -m tests.frontier_probe check "$scratch/evidence" --variant "$variant"
+          done
       - name: Verify native entity rendering and playback in the Minecraft client
         timeout-minutes: 12
         shell: bash
@@ -194,6 +242,19 @@ jobs:
             exit 1
           fi
           test -s "$ENTITY_PROBE_REPORT"
+      - name: Verify Hinge observation and retaliation
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.behavior_probe build "$scratch/input" --goals
+          python -B -m bedrock_port generate-mob "$scratch/input" "$scratch/candidate" --entity behavior_probe:hinge
+          if ! python -B -m tests.behavior_probe run "$scratch/candidate" "$scratch/server" \
+            --cache "$GRADLE_USER_HOME" --goals; then
+            if [[ -f "$scratch/server/server.log" ]]; then tail -n 120 "$scratch/server/server.log"; fi
+            exit 1
+          fi
+          python -B -m tests.behavior_probe check "$scratch/server/results.xml" --goals
       - name: Verify auto-linked mob behavior and entity-age playback
         timeout-minutes: 12
         shell: bash
