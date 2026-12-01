@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from tests.fixtures import _pack, _zip
-from tests.structure_fixture import _COMPOUND, _INT, _LIST, _compound, _int, _list, _state, _string, encode_structure
+from tests.structure_fixture import _BYTE, _COMPOUND, _INT, _LIST, _compound, _int, _list, _state, _string, encode_structure
 from tools.verify_build import verify_jar
 
 _ASSETS = Path(__file__).with_name("structure_position_probe_assets")
@@ -27,9 +27,13 @@ def build(output):
     layout = encode_structure((2, 1, 3), palette,
                               {(0, 0, 0): 0, (1, 0, 2): 1, (1, 0, 1): 2, (0, 0, 2): 3, (1, 0, 0): 4})
 
-    def record(offset, kind, x, z):
+    def stack(name, slot, count):
+        return _compound(_state("Name", f"minecraft:{name}"), ("Slot", _BYTE, bytes([slot])),
+                         ("Count", _BYTE, bytes([count])), ("Damage", 2, b"\0\0"), _state("WasPickedUp", False))
+
+    def record(offset, kind, x, z, items=()):
         entity = _compound(_state("id", kind), _state("isMovable", True),
-                           _state("x", x), _state("y", 60), _state("z", z), ("Items", _LIST, _list(_COMPOUND, ())))
+                           _state("x", x), _state("y", 60), _state("z", z), ("Items", _LIST, _list(_COMPOUND, items)))
         return str(offset), _COMPOUND, _compound(("block_entity_data", _COMPOUND, entity))
 
     def replace(field, tag, old, new, payload):
@@ -40,8 +44,10 @@ def build(output):
 
     layout = replace("structure_world_origin", _LIST, _list(_INT, map(_int, (0, 0, 0))),
                      _list(_INT, map(_int, (12, 60, -4))), layout)
+    items = (stack("cookie", 26, 64), stack("cooked_fish", 0, 3), stack("muttoncooked", 8, 2),
+             stack("emerald", 11, 9), stack("cooked_chicken", 5, 7))
     layout = replace("block_position_data", _COMPOUND, _compound(),
-                     _compound(record(0, "Barrel", 12, -4), record(5, "EnchantTable", 13, -2)), layout)
+                     _compound(record(0, "Barrel", 12, -4, items), record(5, "EnchantTable", 13, -2)), layout)
     files = {"manifest.json": bp["manifest.json"], "structures/position_lab/layout.mcstructure": layout}
     for name in ("grass", "deadbush", "diamond_block"):
         files[f"features/{name}.json"] = {"format_version": "1.21.60", "minecraft:single_block_feature": {

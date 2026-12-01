@@ -78,6 +78,8 @@ def _read_java(raw):
         return data.decode("ascii")
 
     def payload(tag):
+        if tag == 1:
+            return number(">b")
         if tag == 3:
             return number(">i")
         if tag == 8:
@@ -110,6 +112,12 @@ def _position_record(offset, entity, xyz, *, items=_list(10, 0), extra=b"", mova
               + b"".join(_field(3, k, _le_int(v)) for k, v in zip("xyz", xyz))
               + _field(9, "Items", items) + extra + b"\0")
     return _field(10, offset, _field(10, "block_entity_data", fields) + b"\0")
+
+
+def _stack(name="minecraft:cookie", slot=7, count=3, damage=0, picked_up=0, extra=b""):
+    return (_field(8, "Name", _le_string(name)) + _field(1, "Slot", struct.pack("b", slot))
+            + _field(1, "Count", struct.pack("b", count)) + _field(2, "Damage", struct.pack("<h", damage))
+            + _field(1, "WasPickedUp", struct.pack("b", picked_up)) + extra + b"\0")
 
 
 class StructurePositionCliTests(unittest.TestCase):
@@ -171,10 +179,88 @@ class StructurePositionCliTests(unittest.TestCase):
                                       {"pos": air, "state": 0}], key=lambda cell: cell["pos"]),
                 })
 
+    def barrel_inventory(self, *stacks):
+        return self.template_bytes(_position_record("1", "Barrel", (-40, 72, 151),
+                                                   items=_list(10, len(stacks), b"".join(stacks))))
+
+    def test_plain_stacks_rotate_with_barrel_slots_and_counts(self):
+        raw = self.barrel_inventory(_stack(slot=26, count=64), _stack("minecraft:cooked_fish", slot=0, count=1),
+                                    _stack("minecraft:black_dye", slot=5, count=2))
+        for angle, position in ((0, [0, 0, 1]), (90, [1, 0, 0]), (180, [1, 0, 1]), (270, [1, 0, 1])):
+            with self.subTest(angle=angle):
+                output = self.root / f"filled-{angle}"
+                report = self.cli("convert", output, raw, angle)
+                self.assertEqual(report["counts"], {"planned": 1, "emitted": 1, "unsupported": 0})
+                path, = (output / "src/generated/main/resources").rglob("*.nbt")
+                cell, = (cell for cell in _read_java(path.read_bytes())["blocks"] if "nbt" in cell)
+                self.assertEqual(cell["pos"], position)
+                self.assertEqual(cell["nbt"], {"id": "minecraft:barrel", "Items": [
+                    {"Slot": 0, "id": "minecraft:cooked_cod", "count": 1},
+                    {"Slot": 5, "id": "minecraft:black_dye", "count": 2},
+                    {"Slot": 26, "id": "minecraft:cookie", "count": 64},
+                ]})
+
+    def test_unsupported_inventory_payload_does_not_emit(self):
+        for stack, reason in (
+            (_stack("minecraft:unverified"), "no verified plain item mapping"),
+            (_stack(damage=1), "no verified plain item mapping"),
+            (_stack(picked_up=1), "non-default WasPickedUp is not supported"),
+            (_stack(extra=_field(10, "tag", b"\0")), "unsupported item fields"),
+        ):
+            with self.subTest(reason=reason):
+                output = self.root / "unsupported"
+                report = self.cli("convert", output, self.barrel_inventory(stack))
+                self.assertEqual(report["counts"], {"planned": 0, "emitted": 0, "unsupported": 1})
+                self.assertEqual(report["emitted"], [])
+                entry, = report["inventory"]["entries"]
+                self.assertEqual(entry["reason"], f"block_position_data[1].Items[0]: {reason}")
+                self.assertNotIn("block_position_data", entry["data"])
+                self.assertEqual(list(output.rglob("*.nbt")), [])
+
+    def test_malformed_inventory_refuses_refresh_atomically(self):
+        output = self.root / "refresh"
+        report = self.cli("convert", output, self.template_bytes(_position_record("1", "Barrel", (-40, 72, 151))))
+        self.assertEqual(report["counts"], {"planned": 1, "emitted": 1, "unsupported": 0})
+
+        def snapshot():
+            return {path.relative_to(output): (path.read_bytes(), path.stat().st_mtime_ns) if path.is_file() else None
+                    for path in output.rglob("*")}
+
+        original = snapshot()
+        for stacks, reason in (
+            ((_stack(slot=-1),), "Items[0]: Slot must be a TAG_Byte in 0..26"),
+            ((_stack(slot=27),), "Items[0]: Slot must be a TAG_Byte in 0..26"),
+            ((_stack(count=0),), "Items[0]: Count must be a positive TAG_Byte"),
+            ((_stack(count=65),), "Items[0]: Count exceeds stack limit 64"),
+            ((_stack().replace(_field(1, "Count", b"\3"), _field(3, "Count", _le_int(3))),),
+             "Items[0]: Count must be a positive TAG_Byte"),
+            ((_stack(name=""),), "Items[0]: Name must be a nonempty TAG_String"),
+            ((_stack().replace(_field(2, "Damage", b"\0\0"), _field(3, "Damage", _le_int(0))),),
+             "Items[0]: Damage must be a TAG_Short"),
+            ((_stack(picked_up=2),), "Items[0]: WasPickedUp must be a TAG_Byte in 0..1"),
+            ((_stack("minecraft:unverified"), _stack()), "Items[1]: duplicate Slot 7"),
+        ):
+            with self.subTest(reason=reason):
+                raw = self.barrel_inventory(*stacks)
+                self.template.write_bytes(raw)
+                result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", "convert",
+                                         str(self.source), str(output)], capture_output=True, text=True,
+                                        encoding="utf-8")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (
+                    1, "", "error: malformed block position data in structures/lab/test.mcstructure: "
+                    f"block_position_data[1].{reason}; output was not changed\n"))
+                self.assertEqual(snapshot(), original)
+                self.assertEqual(self.template.read_bytes(), raw)
+
     def test_opaque_or_inconsistent_position_data_never_emits(self):
         for number, (record, reason, malformed) in enumerate((
             (_field(10, "1", _field(9, "tick_queue_data", _list(10, 1, b"\0")) + b"\0"),
-             "block_position_data[1]: expected only block_entity_data", False),
+             "block_position_data[1]: tick_queue_data has no Java structure equivalent", False),
+            (_position_record("1", "Barrel", (-40, 72, 151), items=_list(10, 1, _stack()))[:-1]
+             + _field(9, "tick_queue_data", _list(10, 1, b"\0")) + b"\0",
+             "block_position_data[1]: tick_queue_data has no Java structure equivalent", False),
+            (_field(10, "1", _field(3, "tick_queue_data", _le_int(1)) + b"\0"),
+             "block_position_data[1]: tick_queue_data must be a TAG_List of TAG_Compound", True),
             (_position_record("01", "Barrel", (-40, 72, 151)), "invalid block_position_data index", True),
             (_position_record("6", "Barrel", (-40, 72, 151)), "invalid block_position_data index", True),
             (_position_record("0", "Barrel", (-40, 72, 150)), "block_position_data[0]: no primary block", True),
@@ -183,7 +269,7 @@ class StructurePositionCliTests(unittest.TestCase):
             (_position_record("1", "Barrel", (-40, 72, 151), movable=b"\0"),
              "block_position_data[1]: expected isMovable=1", False),
             (_position_record("1", "Barrel", (-40, 72, 151), items=_list(10, 1, b"\0")),
-             "block_position_data[1]: expected an empty TAG_Compound Items list", False),
+             "block_position_data[1].Items[0]: Slot must be a TAG_Byte in 0..26", True),
             (_position_record("1", "Barrel", (-40, 72, 151), extra=_field(3, "opaque", _le_int(0))),
              "block_position_data[1]: unsupported Barrel fields", False),
             (_position_record("1", "Sign", (-40, 72, 151)), "block_position_data[1]: unsupported block entity type", False),
@@ -212,6 +298,10 @@ class StructurePositionCliTests(unittest.TestCase):
             _position_record("5", "EnchantTable", (-39, 72, 152))))
         rejected, = report["rejected"]
         self.assertEqual((report["status"], report["selected"], rejected["reason"], output.exists()),
+                         ("no_artifacts", [], "block position data is not supported", False))
+        filled_report = self.cli("export-structures", output, self.barrel_inventory(_stack()))
+        filled, = filled_report["rejected"]
+        self.assertEqual((filled_report["status"], filled_report["selected"], filled["reason"], output.exists()),
                          ("no_artifacts", [], "block position data is not supported", False))
 
 

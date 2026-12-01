@@ -7,6 +7,8 @@ from io import BytesIO
 from math import prod
 import struct
 
+from .structure_items import JavaStructureItem, resolve_plain_item
+
 
 JAVA_DATA_VERSION = 5023  # world_version in the Minecraft Java 26.3 client JAR
 
@@ -30,12 +32,18 @@ class BedrockState:
 
 
 @dataclass(frozen=True)
+class JavaBlockEntity:
+    id: str
+    items: tuple[JavaStructureItem, ...] = ()
+
+
+@dataclass(frozen=True)
 class BedrockStructure:
     size: Position
     origin: Position
     palette: tuple[BedrockState, ...]
     cells: tuple[Cell, ...]
-    block_entities: tuple[tuple[Position, str], ...] = ()
+    block_entities: tuple[tuple[Position, JavaBlockEntity], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -204,6 +212,45 @@ def _local_position(offset, height, depth):
     return x, y, z
 
 
+def _barrel_items(stacks, label):
+    items, slots = [], set()
+    unsupported = None
+    for index, stack in enumerate(stacks):
+        entry = f"{label}.Items[{index}]"
+        slot_tag, slot = stack.get("Slot", (_END, None))
+        if slot_tag != _BYTE or not 0 <= slot < 27:
+            raise MalformedPositionData(f"{entry}: Slot must be a TAG_Byte in 0..26")
+        if slot in slots:
+            raise MalformedPositionData(f"{entry}: duplicate Slot {slot}")
+        slots.add(slot)
+        count_tag, count = stack.get("Count", (_END, None))
+        if count_tag != _BYTE or count <= 0:
+            raise MalformedPositionData(f"{entry}: Count must be a positive TAG_Byte")
+        name_tag, name = stack.get("Name", (_END, None))
+        if name_tag != _STRING or not name:
+            raise MalformedPositionData(f"{entry}: Name must be a nonempty TAG_String")
+        damage_tag, damage = stack.get("Damage", (_END, None))
+        if damage_tag != _SHORT:
+            raise MalformedPositionData(f"{entry}: Damage must be a TAG_Short")
+        pickup_tag, pickup = stack.get("WasPickedUp", (_END, None))
+        if pickup_tag != _BYTE or pickup not in (0, 1):
+            raise MalformedPositionData(f"{entry}: WasPickedUp must be a TAG_Byte in 0..1")
+        mapping = resolve_plain_item(name, damage)
+        if mapping is not None and count > mapping[1]:
+            raise MalformedPositionData(f"{entry}: Count exceeds stack limit {mapping[1]}")
+        if stack.keys() != {"Slot", "Count", "Name", "Damage", "WasPickedUp"}:
+            reason = "unsupported item fields"
+        elif pickup != 0:
+            reason = "non-default WasPickedUp is not supported"
+        elif mapping is None:
+            reason = "no verified plain item mapping"
+        else:
+            items.append(JavaStructureItem(slot, mapping[0], count))
+            continue
+        unsupported = unsupported or f"{entry}: {reason}"
+    return tuple(sorted(items, key=lambda item: item.slot)), unsupported
+
+
 def _position_entities(records, primary, palette, size, origin):
     _, height, depth = size
     volume = prod(size)
@@ -217,6 +264,11 @@ def _position_entities(records, primary, palette, size, origin):
         index, = struct.unpack_from("<i", primary, offset * 4)
         if tag != _COMPOUND or ("block_entity_data" in record and record["block_entity_data"][0] != _COMPOUND):
             raise MalformedPositionData(f"{label}: expected only block_entity_data")
+        if "tick_queue_data" in record:
+            tick_tag, ticks = record["tick_queue_data"]
+            if tick_tag != _LIST or ticks[0] not in (_COMPOUND, _END):
+                raise MalformedPositionData(f"{label}: tick_queue_data must be a TAG_List of TAG_Compound")
+            unsupported = unsupported or f"{label}: tick_queue_data has no Java structure equivalent"
         if "block_entity_data" not in record:
             unsupported = unsupported or f"{label}: expected only block_entity_data"
             continue
@@ -237,21 +289,28 @@ def _position_entities(records, primary, palette, size, origin):
         if any(fields.get(k) != (_INT, local + source) for k, local, source in zip("xyz", position, origin)):
             raise MalformedPositionData(f"{label}: block entity coordinates do not match its cell")
         movable_tag, movable = fields.get("isMovable", (_BYTE, None))
-        if movable_tag != _BYTE:
+        if movable_tag != _BYTE or movable not in (0, 1):
             raise MalformedPositionData(f"{label}: expected isMovable=1")
         items_tag, items = fields.get("Items", (_LIST, None))
         if items_tag != _LIST or (items is not None and items[0] not in (_END, _COMPOUND)):
             raise MalformedPositionData(f"{label}: expected an empty TAG_Compound Items list")
+        inventory, inventory_error = (), None
+        if entity_id == "Barrel" and items[0] == _COMPOUND:
+            inventory, inventory_error = _barrel_items(items[2], label)
         if record.keys() != {"block_entity_data"}:
             unsupported = unsupported or f"{label}: expected only block_entity_data"
         elif fields.keys() != {"id", "x", "y", "z", "isMovable", "Items"}:
             unsupported = unsupported or f"{label}: unsupported {entity_id} fields"
         elif movable != 1:
             unsupported = unsupported or f"{label}: expected isMovable=1"
-        elif items[:2] != (_COMPOUND, 0):
+        elif entity_id != "Barrel" and items[:2] != (_COMPOUND, 0):
             unsupported = unsupported or f"{label}: expected an empty TAG_Compound Items list"
+        elif items[0] != _COMPOUND:
+            unsupported = unsupported or f"{label}: expected a TAG_Compound Items list"
+        elif inventory_error is not None:
+            unsupported = unsupported or inventory_error
         else:
-            entities.append((position, target))
+            entities.append((position, JavaBlockEntity(target, inventory)))
     if unsupported is not None:
         raise StructureError(unsupported)
     return tuple(entities)
@@ -343,7 +402,7 @@ def _java_triplet(name, values):
 
 
 def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: Iterable[Cell], *,
-                          block_entities: Mapping[Position, str] | None = None) -> bytes:
+                          block_entities: Mapping[Position, JavaBlockEntity] | None = None) -> bytes:
     """Encode translated states and local cells as deterministic Java 26.3 NBT.
 
     Palette order is preserved; state properties are sorted by name and cells
@@ -365,7 +424,8 @@ def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: I
 
     block_entities = {} if block_entities is None else block_entities
     for position, entity in block_entities.items():
-        if entity not in _BLOCK_ENTITY_IDS.values() or position not in positions or palette[positions[position]].name != entity:
+        if (entity.id not in _BLOCK_ENTITY_IDS.values() or position not in positions
+                or palette[positions[position]].name != entity.id or (entity.items and entity.id != "minecraft:barrel")):
             raise StructureError(f"invalid Java block entity at {position}")
 
     output = BytesIO()
@@ -391,9 +451,13 @@ def encode_java_structure(size: Position, palette: Sequence[JavaState], cells: I
             nbt.write(_java_field(_INT, "state", struct.pack(">i", positions[position])))
             if position in block_entities:
                 entity = block_entities[position]
-                nbt.write(_java_field(_COMPOUND, "nbt", _java_field(_STRING, "id", _java_string(entity))))
-                if entity == "minecraft:barrel":
-                    nbt.write(_java_list(_COMPOUND, "Items", 0))
+                nbt.write(_java_field(_COMPOUND, "nbt", _java_field(_STRING, "id", _java_string(entity.id))))
+                if entity.id == "minecraft:barrel":
+                    nbt.write(_java_list(_COMPOUND, "Items", len(entity.items)))
+                    for item in entity.items:
+                        nbt.write(_java_field(_BYTE, "Slot", struct.pack(">B", item.slot)))
+                        nbt.write(_java_field(_STRING, "id", _java_string(item.id)))
+                        nbt.write(_java_field(_INT, "count", struct.pack(">i", item.count)) + b"\0")
                 nbt.write(b"\0")
             nbt.write(b"\0")
         nbt.write(_java_list(_COMPOUND, "entities", 0) + b"\0")

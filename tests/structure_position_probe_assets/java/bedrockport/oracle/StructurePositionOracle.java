@@ -58,22 +58,35 @@ public final class StructurePositionOracle implements ModInitializer {
         var barrelNBT = barrels.getFirst().nbt();
         var tableNBT = tables.getFirst().nbt();
         test.assertTrue(barrelNBT != null && barrelNBT.getStringOr("id", "").equals("minecraft:barrel")
-                && barrelNBT.getList("Items").filter(items -> items.isEmpty()).isPresent(), "Loaded barrel NBT");
+                && barrelNBT.getList("Items").filter(items -> items.size() == 5).isPresent(), "Loaded barrel NBT");
         test.assertTrue(tableNBT != null && tableNBT.getStringOr("id", "").equals("minecraft:enchanting_table"),
                 "Loaded enchanting table NBT");
 
         test.setBlock(air, Blocks.GOLD_BLOCK);
         test.setBlock(omitted, Blocks.GOLD_BLOCK);
         test.setBlock(barrel, Blocks.BARREL);
-        ((BarrelBlockEntity) level.getBlockEntity(test.absolutePos(barrel))).setItem(0, new ItemStack(Items.DIAMOND));
+        ((BarrelBlockEntity) level.getBlockEntity(test.absolutePos(barrel))).setItem(1, new ItemStack(Items.DIAMOND));
         test.assertTrue(template.placeInWorld(level, origin, origin, settings, level.getRandom(), Block.UPDATE_ALL),
                 "Template did not place");
         test.assertBlockPresent(Blocks.AIR, air);
         test.assertBlockPresent(Blocks.GOLD_BLOCK, omitted);
         test.assertBlockPresent(Blocks.BARREL, barrel);
         test.assertBlockPresent(Blocks.ENCHANTING_TABLE, table);
-        test.assertTrue(level.getBlockEntity(test.absolutePos(barrel)) instanceof BarrelBlockEntity entity
-                && entity.isEmpty(), "Placed barrel inventory is not empty");
+        var inventory = (BarrelBlockEntity) level.getBlockEntity(test.absolutePos(barrel));
+        test.assertTrue(inventory != null, "Missing placed barrel entity");
+        for (int slot = 0; slot < inventory.getContainerSize(); ++slot) {
+            var expected = switch (slot) {
+                case 0 -> new ItemStack(Items.COOKED_COD, 3);
+                case 5 -> new ItemStack(Items.COOKED_CHICKEN, 7);
+                case 8 -> new ItemStack(Items.COOKED_MUTTON, 2);
+                case 11 -> new ItemStack(Items.EMERALD, 9);
+                case 26 -> new ItemStack(Items.COOKIE, 64);
+                default -> ItemStack.EMPTY;
+            };
+            var actual = inventory.getItem(slot);
+            test.assertTrue(ItemStack.matches(actual, expected), "Unexpected stack in barrel slot " + slot);
+            test.assertTrue(actual.isEmpty() || actual.getMaxStackSize() == 64, "Unexpected stack limit at slot " + slot);
+        }
         test.assertTrue(level.getBlockEntity(test.absolutePos(table)) instanceof EnchantingTableBlockEntity,
                 "Missing placed enchanting table entity");
         var barrelState = level.getBlockState(test.absolutePos(barrel));
