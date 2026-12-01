@@ -125,6 +125,52 @@ class DefinitionCommentsTests(unittest.TestCase):
                          [(None, "unsupported", row["reason"]) for row in rejected])
         self.assertEqual(inspected["compatibility_totals"]["unsupported"], len(cases))
 
+    def test_resource_paths_distinguish_plain_line_and_block_comments(self):
+        model_id = "geometry.synthetic"
+        definitions = {
+            "entity/probe.entity.json": {"format_version": "1.10.0", "minecraft:client_entity": {
+                "description": {"identifier": "test:probe", "geometry": {"default": model_id},
+                                "animations": {"move": _CLIP}}}},
+            "models/entity/probe.geo.json": {"format_version": "1.12.0", "minecraft:geometry": [{
+                "description": {"identifier": model_id, "texture_width": 16, "texture_height": 16},
+                "bones": [{"name": "root", "pivot": [0, 0, 0]}]}]},
+            "animations/probe.animation.json": _ANIMATION,
+            "animation_controllers/probe.animation_controllers.json": {
+                "format_version": "1.10.0", "animation_controllers": {"controller.animation.probe": {}}},
+        }
+        invalid = "invalid JSON: Expecting value: line 1 column 1 (char 0)"
+        for form, heading, strict in (
+            ("plain", b"", ()),
+            ("line", b"// heading\n", ("entity", "models")),
+            ("block", b"/* heading */\n", ("entity", "models", "animations", "animation_controllers")),
+        ):
+            with self.subTest(form=form):
+                self.resources.update({path: heading + _bytes(definition) for path, definition in definitions.items()})
+                self.write_pack()
+                inventory = self.report("inspect", "--unified", "--details")
+                rows = [row for row in inventory["nodes"] if row["path"] in definitions]
+                self.assertEqual({row["path"]: (row["status"], row["emission"], row.get("id")) for row in rows}, {
+                    path: ("blocked", "not_planned", None) if path.split("/")[0] in strict else
+                    (status, "not_planned", identifier) for path, (status, identifier) in zip(definitions, (
+                        ("manual", "test:probe"), ("partial", model_id), ("partial", _CLIP),
+                        ("manual", "controller.animation.probe"),
+                    ), strict=True)
+                })
+                self.assertEqual([row["reason"] for row in rows if row["status"] == "blocked"], [invalid] * len(strict))
+                for command, identifier, folder in (("export-models", model_id, "models"),
+                                                    ("export-animations", _CLIP, "animations")):
+                    output = self.root / f"{form}-{folder}"
+                    report = self.report(command, output)
+                    if folder in strict:
+                        self.assertEqual((report["status"], report["selected"], output.exists()),
+                                         ("no_artifacts", [], False))
+                        self.assertTrue(report["rejected"])
+                        self.assertEqual({(row["id"], row["reason"]) for row in report["rejected"]}, {(None, invalid)})
+                    else:
+                        clip, = report["selected"]
+                        self.assertEqual((report["status"], clip["id"], [file.name for file in output.iterdir()]),
+                                         ("partial", identifier, [f"{identifier}.json"]))
+
     def test_inspect_keeps_scope_and_manifests_strict(self):
         behavior = ["features/test.json", "animations_wrong/test.json", "blocks/other.json", "recipes/other.json"]
         resources = ["entity/test.json", "render_controllers/test.json", "models/entity/test.json", "unknown/test.json"]

@@ -10,6 +10,7 @@ from .world_plan import _selector_leaves
 
 
 _MAX_RELATIONS = 200_000
+_UNPARSEABLE = "Visible candidate definition JSON could not be parsed"
 
 
 def obj(value):
@@ -36,8 +37,9 @@ def texture_path(value):
 
 
 class Relations:
-    def __init__(self, nodes, closures):
+    def __init__(self, nodes, closures, unreadable):
         self.closures = closures
+        self.unreadable = unreadable
         self.index = defaultdict(lambda: defaultdict(list))
         for node in nodes:
             family = node["kind"]
@@ -60,8 +62,9 @@ class Relations:
             row["pack_uuid"] = pack_uuid
         else:
             row["dependent"] = dependent["key"]
-            if (resolution in {"missing", "not_visible", "ambiguous", "unresolved"}
-                    and (necessity, certainty, phase) == ("required", "proven", "implementation")):
+            if ((necessity, phase) == ("required", "implementation") and (
+                    (resolution in {"missing", "not_visible", "ambiguous", "unresolved"} and certainty == "proven")
+                    or (resolution == "unknown" and evidence.get("reason") == _UNPARSEABLE))):
                 if dependent["status"] != "blocked":
                     dependent.update(status="blocked", reason=f"Required source reference is {resolution}")
         self.requirements.append(row)
@@ -95,7 +98,7 @@ class Relations:
         return self.resolutions[key]
 
     def reference(self, node, value, kinds, field_at, *, field="id", scope=None, external=False,
-                  necessity="required", certainty="proven", phase="implementation"):
+                  necessity="required", certainty="proven", phase="implementation", unreadable_kinds=()):
         if value is None:
             return
         evidence = {"kind": "source_reference", "path": node["path"], "field": field_at, "value": value}
@@ -104,6 +107,13 @@ class Relations:
         if target is not None:
             self.add(node, target, evidence, **attrs)
         else:
+            allowed = self.closures[node["pack_uuid"]] if scope is None else scope
+            # A failed parse cannot establish an ID, even for a matching filename.
+            if resolution in {"missing", "not_visible"} and any(
+                    not allowed.isdisjoint(self.unreadable.get(kind, ())) for kind in unreadable_kinds):
+                resolution = "unknown"
+                evidence["reason"] = _UNPARSEABLE
+                attrs["certainty"] = "uncertain"
             self.unresolved(node, value, kinds, "external" if external and resolution == "missing" else resolution,
                             evidence, **attrs)
 

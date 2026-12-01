@@ -114,6 +114,99 @@ class PortInventoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, json.dumps(report, sort_keys=True, indent=2) + "\n")
         return report
 
+    def test_client_entity_reference_distinguishes_unparseable_from_missing(self):
+        self.put("Logic/entities/mob.json", {"format_version": "1.21.0", "minecraft:entity": {
+            "description": {"identifier": "claylab:mob"}}})
+        manifest = json.loads((self.root / "Art/Nested/manifest.json").read_bytes())
+        manifest["header"]["uuid"] = "00000000-0000-4000-8000-000000008890"
+        manifest["modules"][0]["uuid"] = "00000000-0000-4000-8000-000000008891"
+        self.put("Unlinked/manifest.json", manifest)
+        self.put("Unlinked/entity/mob.json", b"/* no identity can be recovered */\n{}")
+
+        def check(resolution, expected_reason=None, *, edge=False):
+            before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+            inventory = self.cli("inspect", self.root, "--unified", "--details")
+            plan = self.cli("plan-port", self.root, "--details")
+            mob = self.node(inventory, "entities/mob.json", "entity")
+            linked = [row for row in inventory["nodes"] if row["source"] == "Art/Nested/entity/not_the_id.json"]
+            if expected_reason is not None:
+                candidate, = linked
+                self.assertEqual((candidate.get("id"), candidate["status"], candidate["emission"], candidate["reason"]),
+                                 (None, "blocked", "not_planned", expected_reason))
+                self.assertEqual(plan["work"][candidate["key"]]["action"], "resolve_blocker")
+            evidence = {"kind": "source_reference", "path": "entities/mob.json", "field": "description.identifier",
+                        "value": "claylab:mob"}
+            if resolution == "unknown":
+                evidence["reason"] = "Visible candidate definition JSON could not be parsed"
+            expected = [] if edge else [dict(target="claylab:mob", families=["client_entity"],
+                dependent=mob["key"], resolution=resolution, evidence=evidence, necessity="optional",
+                certainty="uncertain" if resolution == "unknown" else "proven", phase="validation")]
+            for report in (inventory, plan):
+                self.assertEqual(report["requirements"], expected)
+                self.assertEqual(report["summary"]["requirements"], {} if edge else {resolution: 1})
+            expected_edges = ([] if not edge else [dict(prerequisite=linked[0]["key"], dependent=mob["key"],
+                evidence=evidence, necessity="optional", certainty="proven", phase="validation")])
+            self.assertEqual([row for row in inventory["edges"] if row["dependent"] == mob["key"]
+                              and row["phase"] == "validation"], expected_edges)
+            self.assertEqual(plan["constraints"]["validation"], expected_edges)
+            self.assertNotIn(mob["key"], plan["held"])
+            self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+        check("missing")  # Only the unlinked pack has an unreadable candidate.
+        path = "Art/Nested/entity/not_the_id.json"
+        client = {"format_version": "1.10.0", "minecraft:client_entity": {"description": {"identifier": "claylab:other"}}}
+        self.put(path, client)
+        check("missing")  # A readable declaration with another ID does not qualify.
+        client["minecraft:client_entity"]["description"]["identifier"] = "claylab:mob"
+        plain = json.dumps(client).encode()
+        self.put(path, plain)
+        check(None, edge=True)
+        for name, raw, reason in (
+            ("line", b"// heading\n" + plain, "invalid JSON: Expecting value: line 1 column 1 (char 0)"),
+            ("block", b"/* heading */\n" + plain, "invalid JSON: Expecting value: line 1 column 1 (char 0)"),
+            ("duplicate", b'{"minecraft:client_entity": {}, "minecraft:client_entity": {}}',
+             "invalid JSON: duplicate JSON key: minecraft:client_entity"),
+            ("malformed", b"{", "invalid JSON: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+        ):
+            with self.subTest(name=name):
+                self.put(path, raw)
+                check("unknown", reason)
+
+    def test_client_visual_references_keep_readable_assets_and_report_unknowns_by_family(self):
+        client = "Art/Nested/entity/mob.json"
+        self.put(client, {"format_version": "1.10.0", "minecraft:client_entity": {"description": {
+            "identifier": "claylab:mob", "geometry": {"default": "geometry.unknown", "extra": "geometry.present"},
+            "animations": {"present": "animation.mob.present", "unknown": "animation.mob.unknown",
+                           "controller": "controller.animation.mob.unknown"},
+            "textures": {"default": "textures/art/tile", "extra": "textures/absent"}}}})
+        self.put("Art/Nested/models/entity/mob.geo.json", {"format_version": "1.12.0", "minecraft:geometry": [
+            {"description": {"identifier": name, "texture_width": 16, "texture_height": 16},
+             "bones": [{"name": "root", "pivot": [0, 0, 0]}]} for name in ("geometry.present", "geometry.other")]})
+        self.put("Art/Nested/models/entity/opaque.geo.json", b"/* still strict */ {}")
+        self.put("Art/Nested/animations/mob.animation.json", b'// supported\n{"format_version":"1.8.0", "animations": {'
+                 b'"animation.mob.present":{"bones":{"root":{"rotation":[0,0,0]}}},'
+                 b'"animation.mob.other":{"bones":{"root":{"rotation":[0,0,0]}}}}}')
+        self.put("Art/Nested/animation_controllers/opaque.animation_controllers.json", b"/* still strict */ {}")
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        inventory = self.cli("inspect", self.root, "--unified", "--details")
+        plan = self.cli("plan-port", self.root, "--details")
+        node = self.node(inventory, "entity/mob.json", "entity")
+        for report in (inventory, plan):
+            requirements = [row for row in report["requirements"] if row["dependent"] == node["key"]]
+            self.assertEqual({row["target"]: (row["resolution"], row["certainty"]) for row in requirements}, {
+                "geometry.unknown": ("unknown", "uncertain"),
+                "animation.mob.unknown": ("unknown", "uncertain"),
+                "controller.animation.mob.unknown": ("unknown", "uncertain"),
+                "textures/absent.png": ("missing", "proven"),
+            })
+        sources = {row["key"]: row.get("id", row["path"]) for row in inventory["nodes"]}
+        self.assertEqual({sources[row["prerequisite"]] for row in inventory["edges"] if row["dependent"] == node["key"]},
+                         {"geometry.present", "animation.mob.present", "textures/art/tile.png"})
+        self.assertEqual((node["status"], node["reason"], plan["work"][node["key"]]["action"]),
+                         ("blocked", "Required source reference is unknown", "resolve_blocker"))
+        self.assertEqual(plan["held"][node["key"]]["reason"], "blocked")
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
     def test_cross_drops_convert_without_registry_cycle_and_compare_at_emitted_paths(self):
         block = json.loads((self.root / "Logic/blocks/tile.json").read_text(encoding="utf-8"))
         for name, drop in (("tile", "slate"), ("slate", "tile"), ("paver", "slate")):

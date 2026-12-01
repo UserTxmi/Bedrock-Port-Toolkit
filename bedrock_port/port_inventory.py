@@ -215,13 +215,13 @@ def _visual_links(graph, node, document, companion_scope):
                 path_ref = field == "textures"
                 target = texture_path(value) if path_ref else value if _safe_id(value) else None
                 graph.reference(node, target, kinds, f"description.{field}.{alias}", scope=scope,
-                                field="path" if path_ref else "id",
+                                field="path" if path_ref else "id", unreadable_kinds=() if path_ref else kinds,
                                 necessity="required" if field != "animations" and alias == "default" else "optional")
     elif kind == "entity" and _identifier(node.get("id")):
         # Exact client identifiers are Bedrock linkage only across authored RP dependencies.
         if companion_scope:
             graph.reference(node, node["id"], ("client_entity",), "description.identifier", scope=companion_scope,
-                            necessity="optional", phase="validation")
+                            necessity="optional", phase="validation", unreadable_kinds=("client_entity",))
     elif kind == "spawn_rules":
         graph.reference(node, authored_id(node.get("id")), ("entity",), "description.identifier",
                         phase="validation", external=bool(node.get("id", "").startswith("minecraft:")))
@@ -288,6 +288,7 @@ def unified_inventory(input_path) -> dict:
     nodes, files, patterns = [], [], []
     source_nodes, atlas_entries = {}, defaultdict(dict)
     visual_ids = Counter()
+    unreadable = defaultdict(set)
     stair_treads = {}
     script_bindings = {(record["uuid"], asset["path"]): asset["bindings"]
                        for record in script_report["packs"] for asset in record["other_content"]
@@ -306,6 +307,11 @@ def unified_inventory(input_path) -> dict:
             lookup = pack.uuid, source
             entry = plan_entries.get(lookup)
             if path.lower().endswith(".json") and folder in {"models", "animations", "animation_controllers"}:
+                if error and pack.kind == "resources":
+                    # Both animation folders are read by the same declaration parser.
+                    kinds = ("model",) if folder == "models" else ("animation", "animation_controller")
+                    for kind in kinds:
+                        unreadable[kind].add(pack.uuid)
                 for row in _visuals(pack, path, doc, error, folder == "models", stair_treads):
                     add(row)
                     if pack.kind == "resources" and row["kind"] != "animation_controller" and _safe_id(row.get("id")):
@@ -313,6 +319,8 @@ def unified_inventory(input_path) -> dict:
                 continue
             node = add(_classify(pack, path, doc, error, entry, effective.individual_eligibility.get(lookup)))
             source_nodes[pack.uuid, path] = node
+            if error and node["kind"] == "client_entity":
+                unreadable["client_entity"].add(pack.uuid)
             document = obj(doc)
             if node["kind"] in {"entity", "client_entity", "spawn_rules"}:
                 identifier = obj(obj(document.get(f"minecraft:{node['kind']}")).get("description")).get("identifier")
@@ -357,7 +365,7 @@ def unified_inventory(input_path) -> dict:
         if other_issues[node["pack_uuid"]] and node["status"] != "blocked":
             node.update(status="blocked", reason=_short("; ".join(other_issues[node["pack_uuid"]])))
 
-    graph = Relations(nodes, closures)
+    graph = Relations(nodes, closures, unreadable)
     loot_outputs = defaultdict(dict)
     for pack, node, doc, entry in files:
         kind, uuid = node["kind"], pack.uuid
