@@ -82,6 +82,19 @@ jobs:
             -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
             -Porg.gradle.java.installations.auto-detect=false build runGameTest
           python -B -m tests.red_dye_probe check "$scratch/candidate" --oracle
+      - name: Verify recipe metadata with an independent oracle
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.recipe_metadata_probe build "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input" "$scratch/candidate"
+          python -B -m tests.recipe_metadata_probe prepare "$scratch/candidate" "$scratch/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.recipe_metadata_probe check "$scratch/candidate"
       - name: Verify natural ore generation in fresh Overworld chunks
         timeout-minutes: 12
         shell: bash
@@ -148,6 +161,22 @@ jobs:
             fi
             python -B -m tests.frontier_probe check "$scratch/evidence" --variant "$variant"
           done
+      - name: Verify Frontier Survey issue #12 placement boundaries
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.frontier_probe build "$scratch/bedrock" --variant issue12
+          python -B -m bedrock_port convert "$scratch/bedrock" "$scratch/candidate" > "$scratch/conversion.json"
+          python -B -m tests.frontier_probe source "$scratch/candidate" --variant issue12
+          if ! python -B -m tests.frontier_probe run "$scratch/candidate" "$scratch/evidence" \
+            --cache "$GRADLE_USER_HOME" --variant issue12; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.frontier_probe check "$scratch/evidence" --variant issue12
       - name: Verify native entity rendering and playback in the Minecraft client
         timeout-minutes: 12
         shell: bash

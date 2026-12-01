@@ -39,6 +39,10 @@ class WorkflowProbeTests(unittest.TestCase):
              {"build", "run", "check"}, "--goals"),
             ("Verify Frontier Survey random and default orientation", "frontier_probe",
              {"build", "source", "run", "check"}, "--variant"),
+            ("Verify recipe metadata with an independent oracle", "recipe_metadata_probe",
+             {"build", "prepare", "check"}, None),
+            ("Verify Frontier Survey issue #12 placement boundaries", "frontier_probe",
+             {"build", "source", "run", "check"}, "--variant"),
         ):
             with self.subTest(step=name):
                 self.assertTrue(name in steps, f"Missing workflow step: {name}")
@@ -61,6 +65,15 @@ class WorkflowProbeTests(unittest.TestCase):
                         self.assertIn(option, result.stdout)
                     if flag and (flag != "--oracle" or executable[-1] == "check"):
                         self.assertIn(flag, options)
+                    if name == "Verify Frontier Survey issue #12 placement boundaries":
+                        self.assertEqual(command[command.index("--variant") + 1].removesuffix(";"), "issue12")
+                if module == "recipe_metadata_probe":
+                    steps_in_order = ["tests.recipe_metadata_probe build", "bedrock_port convert",
+                                      "tests.recipe_metadata_probe prepare", "gradle --offline",
+                                      '"$scratch/overlay/overlay.gradle"', "build runGameTest",
+                                      "tests.recipe_metadata_probe check"]
+                    offsets = [script.index(step) for step in steps_in_order]
+                    self.assertEqual(offsets, sorted(offsets))
 
 
 class BuildVerificationTests(unittest.TestCase):

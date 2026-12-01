@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.7.5 (unreleased)
+
+- Supported shaped and shapeless crafting recipes translate simple item
+  `unlock` lists into Java inventory advancements. Any one listed item is
+  sufficient; unsupported or unresolved conditions reject the recipe. Recipes
+  without an unlock do not gain an advancement. Nonempty shapeless `group`
+  strings are qualified by recipe namespace; empty strings remain ungrouped.
+  Invalid groups reject the recipe; grouping alone changes no crafting or
+  unlock behavior.
+- Normal structure conversion preserves verified plain stacks in closed
+  barrels, including slots, counts, and supported legacy item-ID mappings.
+  Unsupported inventory payloads reject the template rather than losing
+  contents. Tick queues have no Java structure equivalent. Standalone export
+  from script-blocked packs still excludes position data.
+- Feature rules explain why `first_pass`, `before_surface_pass`, and
+  `final_pass` have no verified Java equivalent, and why an `xyz` heightmap
+  reading `worldz` before Z scatter cannot use the Java post-scatter query.
+  Independent fixed or uniform `xyz` heights remain supported; no new stages
+  or general MoLang support are added.
+- No JSON comment syntax or paths are newly accepted. Unified inventory and
+  planning report unresolved visual references as `unknown` when visible
+  candidate JSON failed to parse, without inventing IDs or clearing required
+  dependency blockers.
+- CI retains the existing gates, including the expanded [Position Lab
+  oracle](tests/structure_position_probe_assets/README.md), and adds native
+  recipe metadata GameTests and a matched-world [Frontier issue #12
+  variant](tests/frontier_probe_assets/README.md#issue-12-stage-and-dependent-height-rejection-witness).
+  These gates use authored fixtures, not copies of the reporting add-ons.
+
+### Issue evidence and release gates
+
+| Issue | Disposition |
+| --- | --- |
+| [#17](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/17) | Supported subset implemented. The recipe oracle checks one-item and alternative-item shaped unlocks and unrelated-item/no-unlock controls on the Java server. Closure awaits candidate validation. |
+| [#18](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/18) | Supported subset implemented. The recipe oracle checks loaded grouping, ingredient matching, result counts and isolation across namespaces. Closure awaits candidate validation. |
+| [#4](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/4) | Partial. Position Lab checks loaded and placed inventories at 0° and 90°. Tick queues, unsupported block-entity records and palette dependencies can still block templates; no same-input emission gain is established for 100+ Structures 2.0. |
+| [#12](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/12) | Partial. The Frontier gate checks preserved independent `xyz` natural placement and absence of markers for four rejected rules. The three reported stages lack verified Java equivalents, and the reported heightmap depends on unverified pre-scatter Z behavior. Original BIOMES + STRUCTURES placement is not established. |
+| [#9](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/9) | Open. Leading block comments as reported for RealSit v3.4.13 still fail to parse. The affected Bedrock formats need verified block-comment evidence before the allowlist can expand; improved diagnostics alone do not recover exports. |
+
+Release still requires a sealed candidate SHA, same-input v0.7.4 comparisons
+(including original reporting add-ons where available), affected native and CI
+checks at that SHA, and production JAR contents, checksums, and tag provenance.
+Synthetic eligibility, emission, and runtime checks do not establish coverage
+or timing gains for original add-ons, nor Bedrock gameplay parity.
+
 ## 0.7.4
 
 - Normal structure conversion supports dry top and bottom polished tuff slabs,

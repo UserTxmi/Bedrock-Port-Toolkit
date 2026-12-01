@@ -48,8 +48,12 @@ Bedrock line comments (`//`) remain accepted only in selected definition
 files: BP animations, animation controllers, entities, items, loot tables
 and spawn rules; RP animations, animation controllers and the exact
 `textures/item_texture.json`, `textures/terrain_texture.json` and
-`textures/flipbook_textures.json` files. Block comments (`/* … */`) and
-comments in manifests are not accepted; v0.7.4 does not broaden parsing.
+`textures/flipbook_textures.json` files. Comment-like text inside strings is
+preserved, and duplicate keys and malformed JSON still fail. Block comments
+(`/* … */`) and comments in manifests are not accepted. Resource-pack client
+entity and geometry JSON remain strict even for `//` comments. Issue #9's
+leading block comments still fail to parse: support for them in the affected
+Bedrock definitions has not been verified.
 
 The 0.3.1 regression tests exercise `inspect` with a synthetic add-on in
 unpacked, flat `.mcaddon`, and nested `.mcpack` layouts, and check the entry
@@ -69,8 +73,21 @@ crafting and regular furnace smelting; and simple block loot with item drops.
 - In v0.7.4, supported shapeless crafting results can use `minecraft:red_dye`
   or the exact legacy pair `{"item":"minecraft:dye","data":1}`. The result
   count is preserved (1–64, default 1). Legacy metadata is not translated
-  for ingredients, unlocks, shaped recipes, or furnace recipes. Preserving
-  recipe-book unlocks still requires manual implementation.
+  for ingredients, unlocks, shaped recipes, or furnace recipes.
+- In v0.7.5, supported shaped and shapeless crafting recipes with a nonempty
+  `unlock` array of simple `{"item":"namespace:id"}` conditions get a Java
+  `inventory_changed` advancement. Possessing any one listed item unlocks the
+  recipe in the Java recipe book; the advancement does not change crafting
+  requirements. Items must resolve to supported vanilla items or converted
+  custom items visible to the recipe's pack. An absent `unlock` emits no
+  advancement. Unknown conditions, additional condition fields, and unresolved
+  items reject the recipe instead of dropping the requirement.
+- Shapeless crafting preserves a nonempty Unicode `group` as
+  `<recipe namespace>:<group>` in Java, so unrelated namespaces do not share
+  groups. An absent or empty string leaves the recipe ungrouped; non-string
+  values and unpaired surrogates reject it with
+  `recipe group must be a valid Unicode string`. Grouping changes neither
+  ingredients, result count, nor unlock behavior.
 - Block loot supports fixed or ranged pool rolls, weighted item entries, and
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
@@ -107,6 +124,11 @@ python -m bedrock_port plan-port INPUT --project HOST --priority impact --detail
 Only proven, required implementation edges order the Kahn ready waves
 (`frontiers`). Optional or uncertain implementation links are advisory;
 validation links and unresolved requirements are not invented prerequisites.
+When no visible declaration resolves a client binding and a visible candidate
+JSON file failed to parse, `inspect --unified` and `plan-port` report the
+reference as `unknown` rather than treating it as absent or inferring an ID
+from the filename. Required default model bindings stay blocked; optional
+animation and client-entity links do not become prerequisites.
 Tarjan strongly connected components (SCCs) report cycles, including
 self-loops. `held` omits cycles, blockers, host conflicts, and dependent
 work from the waves; `waiting_on` lists direct held predecessor components.
@@ -503,20 +525,28 @@ empty secondary layer. It preserves explicit air and omitted cells. Palette
 rules cover selected vanilla blocks (such as stone, bone blocks, and carved
 pumpkins), top and bottom polished tuff slabs without waterlogging, and
 pack-visible converted custom cubes and pillars. Normal conversion accepts
-position records only for closed, empty barrels and unnamed enchanting tables
-with the expected Bedrock fields. Their NBT stays attached to the same block
-as it rotates. Inventories with items, tick queues, other block-entity fields,
-entities, populated secondary layers, and malformed NBT are rejected. Missing
-dependencies and unrecognized states require manual work. Check the report for
-each entry's reason.
+position records only for closed barrels and unnamed enchanting tables with
+supported Bedrock fields. Their NBT stays attached to the same block as it
+rotates. In v0.7.5, closed barrels also preserve supported plain item stacks
+with `Damage: 0`, `WasPickedUp: 0`, distinct slots 0–26, and counts within the
+mapped Java stack limit. Mappings include the existing verified vanilla item
+subset plus cooked chicken, cookies, emeralds, legacy `cooked_fish` →
+`cooked_cod`, and `muttoncooked` → `cooked_mutton` (all `minecraft:`).
+Unsupported items or extra stack fields reject the template, rather than
+silently discarding inventory. Tick queues have no Java structure equivalent;
+other block-entity data, entities, populated secondary layers, and malformed
+NBT are also rejected. Missing dependencies and unrecognized states require
+manual work. Check each entry's reason; this does not establish conversion
+of the original #4 add-on.
 
 NBT emission is not proof of placement. Generated server GameTests check that
 Minecraft loads and places eligible templates (at most 16 blocks per axis).
 The independent Structure Lab oracle also checks specific coordinates, block
 states, and air versus omitted cells. The independent
 [Position Lab probe](tests/structure_position_probe_assets/README.md) checks
-loaded NBT and placed block entities, dry slab halves, and air/omission
-controls at 0° and 90°. It also checks the new whole-block predicates in
+loaded NBT and placed block entities (including five exact barrel stacks),
+dry slab halves, and air/omission controls at 0° and 90°. It also checks the
+whole-block predicates in
 configured single-block features, not template intersection at runtime.
 Neither structure oracle establishes fidelity for arbitrary templates or
 natural structure spawning.
@@ -552,8 +582,9 @@ the export.
 ### Compare conversion coverage and time
 
 From this checkout, supply clean, distinct trusted source trees and their full
-commit SHAs. For a v0.7.4 release comparison, use the commit behind `v0.7.3`
-as the baseline and the final release candidate commit as the other revision:
+commit SHAs. For a v0.7.5 release comparison, use the commit behind `v0.7.4`
+(`6ae5a30f0612c2dafb146ebe0caa7b51f8a1dbf2`) as the baseline and the sealed
+release candidate commit as the other revision:
 
 ```sh
 python -B -m tools.compare_versions ADDON --baseline OLD_DIR --baseline-id BASE_SHA --candidate NEW_DIR --candidate-id CANDIDATE_SHA --runs 3
@@ -579,9 +610,16 @@ attempt counts, uniform chunk scatter, and supported height or heightmap
 placement. In v0.7.4, `xyz` evaluation order is accepted for independent
 fixed or uniform heights, not for heightmaps that depend on scattered X/Z.
 The existing `underground_pass` mapping targets Java `UNDERGROUND_ORES`;
-`first_pass`, `before_surface_pass`, and `final_pass` remain manual. Bedrock
-and Java can produce different positions, vein shapes, and densities from the
-same seed.
+`first_pass`, `before_surface_pass`, and `final_pass` remain manual. In Java,
+`RAW_GENERATION` decoration follows terrain generation, surfaces already
+exist before `UNDERGROUND_ORES`, and `TOP_LAYER_MODIFICATION` is not a
+verified callback after Bedrock's `after_sky_pass`. With `xyz`, a Bedrock
+heightmap expression reading `worldz` (including `?? 0`) runs before Z scatter;
+Java's placement queries the already scattered Z, which can change the height.
+The pre-scatter value has not been verified in Bedrock. These forms receive
+specific rejection reasons rather than approximate placement. Even for
+supported rules, the same seed can produce different positions, vein shapes,
+and densities in Bedrock and Java.
 
 Version 0.4.1 also emits bounded trees and feature compositions as partial
 conversions (`compatibility: manual`, `status: planned` when emitted):
@@ -688,10 +726,13 @@ that two rules decorate only the selected custom biome in test-only fixed-biome
 dimensions, and that the rotated template generates naturally in the normal
 Overworld with the expected geometry and support. Separate `random` and
 `omitted` runs each require at least two natural cardinal orientations and
-verify an `xyz` underground marker at Y = −40…−36 in matched worlds. These
-checks do not test natural custom-biome selection in the Overworld,
-placement that succeeds only after a nearby-site search, branchless tree
-generation, or private add-on coverage.
+verify an `xyz` underground marker at Y = −40…−36 in matched worlds. The
+`issue12` run uses the same seed, dimensions, and sample area: it requires the
+independent `xyz` tuff marker in the candidate at the authored height, no
+marker in the attachment-disabled control, and no diamond placements from the
+four rejected rules in either world. These checks do not test natural
+custom-biome selection in the Overworld, placement that succeeds only after
+a nearby-site search, branchless tree generation, or private add-on coverage.
 
 ## Validate original fixtures
 
@@ -743,7 +784,30 @@ The [red dye probe](tests/red_dye_probe_assets/README.md) supplements the
 generated crafting tests with independent recipe-ID GameTests for modern red
 dye, legacy result count, black dye, nonmatching input, and absence of the
 invalid-metadata recipe. CI also checks that the recipe JAR excludes the
-oracle. This does not validate a crafting UI or recipe-book unlock behavior.
+oracle. This probe does not validate a crafting UI or recipe-book unlocks.
+
+The separate recipe metadata gate runs the following in a fresh scratch tree
+with the same Java/Gradle versions and a prewarmed disposable Gradle user home:
+
+```sh
+set -e
+scratch=$(mktemp -d)
+python -B -m tests.recipe_metadata_probe build "$scratch/input"
+python -B -m bedrock_port convert "$scratch/input" "$scratch/candidate"
+python -B -m tests.recipe_metadata_probe prepare "$scratch/candidate" "$scratch/overlay"
+gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+  -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+  -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+  -Porg.gradle.java.installations.auto-detect=false build runGameTest
+python -B -m tests.recipe_metadata_probe check "$scratch/candidate"
+```
+
+The checker requires 13 named server GameTests and a production JAR with the
+exact two unlock advancements and no test content. The independent tests use
+fresh players to check one shaped unlock item, either of two alternatives,
+and unrelated-item and no-unlock controls. They check native shapeless recipe
+matches, result counts and display grouping, including namespace isolation.
+They do not exercise the client recipe-book UI or establish Bedrock parity.
 
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records
