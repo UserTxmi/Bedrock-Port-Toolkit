@@ -82,11 +82,13 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   custom items visible to the recipe's pack. An absent `unlock` emits no
   advancement. Unknown conditions, additional condition fields, and unresolved
   items reject the recipe instead of dropping the requirement.
-- Shapeless crafting preserves a nonempty Unicode `group` as
-  `<recipe namespace>:<group>` in Java, so unrelated namespaces do not share
-  groups. An absent or empty string leaves the recipe ungrouped; non-string
-  values and unpaired surrogates reject it with
-  `recipe group must be a valid Unicode string`. Grouping changes neither
+- Shapeless crafting copies a nonempty Unicode `group` verbatim to Java.
+  Java assigns the same recipe display group ID to recipes with the same
+  nonempty label, even across recipe namespaces; choose distinct labels if
+  the groups should stay separate in Java. This does not establish how the
+  Bedrock recipe-book UI groups those recipes. An absent or empty string leaves
+  the recipe ungrouped; non-string values and unpaired surrogates reject it
+  with `recipe group must be a valid Unicode string`. Grouping changes neither
   ingredients, result count, nor unlock behavior.
 - Block loot supports fixed or ranged pool rolls, weighted item entries, and
   a fixed `set_count`. Loot outside this subset, including conditions and nested
@@ -806,8 +808,9 @@ The checker requires 13 named server GameTests and a production JAR with the
 exact two unlock advancements and no test content. The independent tests use
 fresh players to check one shaped unlock item, either of two alternatives,
 and unrelated-item and no-unlock controls. They check native shapeless recipe
-matches, result counts and display grouping, including namespace isolation.
-They do not exercise the client recipe-book UI or establish Bedrock parity.
+matches, result counts and Java recipe display group IDs, including a shared
+label across different namespaces and an ungrouped control. They do not
+exercise the client recipe-book UI or establish Bedrock parity.
 
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records

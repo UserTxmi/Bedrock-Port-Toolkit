@@ -20,10 +20,12 @@ class RedDyeRecipeTests(unittest.TestCase):
         bp, _ = _pack("example", "Synthetic", 100, extra=False)
         self.manifest = bp["manifest.json"]
         del self.manifest["dependencies"]
+        self.manifest["header"]["min_engine_version"] = [1, 21, 0]
+        self.recipe_id = "example:group_probe"
 
     def write_pack(self, result, rejected=None, **metadata):
         recipe = {"format_version": "1.21.0", "minecraft:recipe_shapeless": {
-            "description": {"identifier": "example:synthetic_recipe"}, "tags": ["crafting_table"],
+            "description": {"identifier": self.recipe_id}, "tags": ["crafting_table"],
             "ingredients": [{"item": "minecraft:black_dye"}], "result": result, **metadata,
         }}
         files = {"manifest.json": self.manifest, "recipes/test.json": recipe}
@@ -35,7 +37,7 @@ class RedDyeRecipeTests(unittest.TestCase):
 
     def convert(self, output, reason=None):
         uuid = _uuid(100)
-        kept = {"id": "example:synthetic_recipe", "type": "recipe_shapeless"}
+        kept = {"id": self.recipe_id, "type": "recipe_shapeless"}
         rows = [{**kept, "source": "recipes/test.json", "pack_uuid": uuid,
                  "status": "planned", "compatibility": "automatic", "data": {}}]
         if reason is not None:
@@ -62,20 +64,29 @@ class RedDyeRecipeTests(unittest.TestCase):
         output = self.root / "output"
         self.write_pack(result)
         self.convert(output)
-        recipe = output / "src/generated/main/resources/data/example/recipe/synthetic_recipe.json"
+        recipe = output / "src/generated/main/resources/data/example/recipe/group_probe.json"
         self.assertEqual(json.loads(recipe.read_bytes()), {"type": "minecraft:crafting_shapeless",
                          "ingredients": ["minecraft:black_dye"], "result": {"id": target, "count": count}})
 
     def test_group_changes_only_the_java_group_field(self):
-        result = {"item": "minecraft:red_dye", "count": 2}
-        self.check_result(result, "minecraft:red_dye", 2)
-        base = self.root / "output/src/generated/main/resources/data/example"
-        control = json.loads((base / "recipe/synthetic_recipe.json").read_bytes())
-        self.write_pack(result, group="probe")
-        self.convert(self.root / "output")
-        self.assertEqual(json.loads((base / "recipe/synthetic_recipe.json").read_bytes()),
-                         control | {"group": "example:probe"})
-        self.assertFalse((base / "advancement").exists())
+        result = {"item": "minecraft:red_dye"}
+        self.check_result(result, "minecraft:red_dye", 1)
+        control_output = self.root / "output"
+        resources = "src/generated/main/resources/data"
+        control = json.loads((control_output / resources / "example/recipe/group_probe.json").read_bytes())
+        self.assertFalse((control_output / resources / "example/advancement").exists())
+        for index, (namespace, group) in enumerate((
+            ("example", "probe"), ("other", "probe"), ("example", "  other:Café  "), ("example", ""),
+        )):
+            with self.subTest(namespace=namespace, group=group):
+                self.recipe_id = f"{namespace}:group_probe"
+                output = self.root / f"variant-{index}"
+                self.write_pack(result, group=group)
+                self.convert(output)
+                base = output / resources / namespace
+                self.assertEqual(json.loads((base / "recipe/group_probe.json").read_bytes()),
+                                 control | ({"group": group} if group else {}))
+                self.assertFalse((base / "advancement").exists())
 
     def test_invalid_group_is_rejected_without_changing_output(self):
         output = self.root / "output"

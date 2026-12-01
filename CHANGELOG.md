@@ -6,9 +6,9 @@
   `unlock` lists into Java inventory advancements. Any one listed item is
   sufficient; unsupported or unresolved conditions reject the recipe. Recipes
   without an unlock do not gain an advancement. Nonempty shapeless `group`
-  strings are qualified by recipe namespace; empty strings remain ungrouped.
-  Invalid groups reject the recipe; grouping alone changes no crafting or
-  unlock behavior.
+  strings are preserved verbatim; Java can group identical labels across
+  namespaces. Empty strings remain ungrouped and invalid groups reject the
+  recipe. Grouping alone changes no crafting or unlock behavior.
 - Normal structure conversion preserves verified plain stacks in closed
   barrels, including slots, counts, and supported legacy item-ID mappings.
   Unsupported inventory payloads reject the template rather than losing
@@ -34,7 +34,7 @@
 | Issue | Disposition |
 | --- | --- |
 | [#17](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/17) | Supported subset implemented. The recipe oracle checks one-item and alternative-item shaped unlocks and unrelated-item/no-unlock controls on the Java server. Closure awaits candidate validation. |
-| [#18](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/18) | Supported subset implemented. The recipe oracle checks loaded grouping, ingredient matching, result counts and isolation across namespaces. Closure awaits candidate validation. |
+| [#18](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/18) | Supported subset implemented. The recipe oracle checks the exact loaded group string, shared Java display group IDs across namespaces, an ungrouped control, ingredient matching, and result counts. Bedrock recipe-book UI parity is unverified. Closure awaits candidate validation. |
 | [#4](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/4) | Partial. Position Lab checks loaded and placed inventories at 0° and 90°. Tick queues, unsupported block-entity records and palette dependencies can still block templates; no same-input emission gain is established for 100+ Structures 2.0. |
 | [#12](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/12) | Partial. The Frontier gate checks preserved independent `xyz` natural placement and absence of markers for four rejected rules. The three reported stages lack verified Java equivalents, and the reported heightmap depends on unverified pre-scatter Z behavior. Original BIOMES + STRUCTURES placement is not established. |
 | [#9](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/9) | Open. Leading block comments as reported for RealSit v3.4.13 still fail to parse. The affected Bedrock formats need verified block-comment evidence before the allowlist can expand; improved diagnostics alone do not recover exports. |

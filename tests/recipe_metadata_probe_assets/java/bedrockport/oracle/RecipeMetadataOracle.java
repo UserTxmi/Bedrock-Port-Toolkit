@@ -69,20 +69,20 @@ public final class RecipeMetadataOracle implements ModInitializer {
         for (String name : new String[]{"control", "grouped", "grouped_peer", "ungrouped"}) {
             test.assertTrue(!book.contains(key(PROBE, name)), "No-unlock recipe unexpectedly learned: " + name);
         }
-        test.assertTrue(!book.contains(key(FOREIGN, "grouped")), "Unrelated grouped recipe unexpectedly learned");
+        test.assertTrue(!book.contains(key(FOREIGN, "grouped")), "Cross-namespace grouped recipe unexpectedly learned");
     }
 
     private static void verifyGroups(GameTestHelper test) {
         var manager = test.getLevel().getServer().getRecipeManager();
-        var grouped = verifyShapeless(test, manager, PROBE, "grouped", "recipe_metadata_probe:probe", 1, 1);
-        var peer = verifyShapeless(test, manager, PROBE, "grouped_peer", "recipe_metadata_probe:probe", 2, 2);
+        var grouped = verifyShapeless(test, manager, PROBE, "grouped", "probe", 1, 1);
+        var peer = verifyShapeless(test, manager, PROBE, "grouped_peer", "probe", 2, 2);
         var ungrouped = verifyShapeless(test, manager, PROBE, "ungrouped", "", 1, 1);
-        var foreign = verifyShapeless(test, manager, FOREIGN, "grouped", "recipe_metadata_foreign:probe", 1, 1);
+        var foreign = verifyShapeless(test, manager, FOREIGN, "grouped", "probe", 1, 1);
         test.assertTrue(grouped.group().isPresent(), "Grouped recipe missing its recipe-book group");
         test.assertValueEqual(peer.group(), grouped.group(), "Different results in the same group should share its ID");
         test.assertTrue(ungrouped.group().isEmpty(), "Identical result must not give the control a group");
-        test.assertTrue(foreign.group().isPresent() && !foreign.group().equals(grouped.group()),
-                "Same source label in another namespace must not share the group");
+        test.assertValueEqual(foreign.group(), grouped.group(),
+                "Same exact label across namespaces should share a Java display group ID");
         test.succeed();
     }
 

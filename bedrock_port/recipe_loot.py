@@ -142,9 +142,7 @@ def convert_recipe(document: object, resolve_item: ItemResolver) -> tuple[str, d
         _require(isinstance(group, str) and not re.search(r"[\ud800-\udfff]", group),
                  "recipe group must be a valid Unicode string")
         if group:
-            # Java groups globally by string; do not join vanilla or unrelated namespaces.
-            namespace, _ = identifier.split(":", 1)
-            payload["group"] = f"{namespace}:{group}"
+            payload["group"] = group
     return identifier, payload
 
 
