@@ -388,7 +388,10 @@ def unified_inventory(input_path) -> dict:
             if (_STAIR_TRAITS_ONLY in (node.get("reason"), node.get("standalone_reason"))
                     and _safe_id(geometry := stair_geometry(block)) and geometry.startswith("geometry.")):
                 model, _ = graph.resolve(uuid, geometry, ("model",))
-                if model and model["status"] == "partial" and (tread := stair_treads.get(model["key"])):
+                # Standalone export IDs collide globally; block references resolve
+                # within the exact dependency closure. A tread already proves
+                # the resolved resource model passed parsing and shape checks.
+                if model and not other_issues[model["pack_uuid"]] and (tread := stair_treads.get(model["key"])):
                     node["shape_candidate"] = stair_candidate(
                         node, block, model, tread, effective.script_blockers.get(uuid),
                         script_bindings.get((uuid, node["path"])),

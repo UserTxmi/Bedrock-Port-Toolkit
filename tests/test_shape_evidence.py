@@ -135,6 +135,46 @@ class Existing {
         self.assertEqual(candidate["collision"], {"status": "conflict", "field": "minecraft:collision_box", "value": True,
                                                  "reason": "Base collision box fills space outside the visible step"})
 
+    def test_stair_hint_uses_visible_dependencies_not_global_export_collisions(self):
+        self.write_pack()
+        candidate, = self.inspect()["shape_candidates"]
+        _, other = _pack("other", "Other Art", 200, extra=False)
+        self.put("Other", "manifest.json", other["manifest.json"])
+        self.put("Other", self.model_path, self.resources[self.model_path])
+
+        unlinked = self.inspect("--details")
+        self.assertEqual(unlinked.get("shape_candidates"), [candidate])
+        models = [node for node in unlinked["nodes"] if node.get("id") == "geometry.lab.step"]
+        self.assertEqual([(node["source"], node["status"], node["reason"]) for node in models], [
+            (f"Art/{self.model_path}", "blocked", "Conflicting visual export identifier"),
+            (f"Other/{self.model_path}", "blocked", "Conflicting visual export identifier"),
+        ])
+        plan = self.cli("plan-port", self.source, "--family", "block")
+        self.assertEqual(plan.get("shape_candidates"), [candidate])
+
+        manifest = self.behavior["manifest.json"]
+        header = other["manifest.json"]["header"]
+        manifest["dependencies"].append({"uuid": header["uuid"], "version": header["version"]})
+        self.put("Logic", "manifest.json", manifest)
+        linked = self.inspect("--details")
+        self.assertNotIn("shape_candidates", linked)
+        self.assertTrue(any(row["target"] == "geometry.lab.step" and row["resolution"] == "ambiguous"
+                            for row in linked["requirements"]))
+        self.assertNotIn("shape_candidates", self.cli("plan-port", self.source, "--family", "block"))
+
+    def test_missing_or_wrong_version_geometry_dependency_remains_closed(self):
+        self.write_pack()
+        manifest = self.behavior["manifest.json"]
+        for uuid, version in ((_uuid(102), [9, 9, 9]), (_uuid(999), [1, 0, 0])):
+            with self.subTest(uuid=uuid, version=version):
+                manifest["dependencies"] = [{"uuid": uuid, "version": version}]
+                self.put("Logic", "manifest.json", manifest)
+                report = self.inspect("--details")
+                self.assertNotIn("shape_candidates", report)
+                self.assertTrue(any(row["target"] == uuid and row["resolution"] in {"missing", "unresolved"}
+                                    for row in report["requirements"]))
+                self.assertNotIn("shape_candidates", self.cli("plan-port", self.source, "--family", "block"))
+
     def test_no_candidate_from_name_texture_traits_or_unlinked_geometry_alone(self):
         self.write_pack()
         definition = self.behavior[self.block_path]
