@@ -18,6 +18,24 @@ The runner copies the trusted generated project and redirects only the existing 
 
 To replay the negative mutation, build another fixture directory and remove **only** `minecraft:behavior.tempt` from its `bp/entities/hinge.json`. Run the same generation command with that input and a fresh candidate directory, then run the same server probe into a fresh output. Expect nonzero status and `wheat` as the sole failure in `results.xml` (zero travel, initial 5-block separation); the other four cases must pass.
 
+## Observation and retaliation (#13 / #14)
+
+Use the same Java 25 / Gradle 9.8.2 environment. The authored `--goals` variant is a separate, linked pack with a `1.21.70` behavior entity. It generates the same custom ID in a separate project, with no melee or locomotion goal to mask the observations:
+
+```sh
+scratch=$(mktemp -d)
+python -B -m tests.behavior_probe build "$scratch/input" --goals
+python -B -m bedrock_port generate-mob "$scratch/input" "$scratch/candidate" --entity behavior_probe:hinge
+python -B -m tests.behavior_probe run "$scratch/candidate" "$scratch/server" --cache "$GRADLE_USER_HOME" --goals
+python -B -m tests.behavior_probe check "$scratch/server/results.xml" --goals
+```
+
+- `retaliation`: two mobs have already acquired a cow. A pig-attributed damage event makes only the injured mob change target. The cow remains eligible, so this checks target priority as well as non-alerting behavior. It does not assert a melee response.
+- `player_look`: a survival player starts beyond the authored four-block range, moves inside it, then moves outside again. The mob turns its head toward the player without installing a combat target or sharing the LOOK flag with idle gaze.
+- `idle_look`: without a nearby player, the mob chooses a bounded horizontal glance without walking or acquiring a target. A matched mob with only the idle-look goal removed stays still. The test seeds the observed mob's random source but does not issue a look command.
+
+The supported input is intentionally narrow: `hurt_by_target` with no filters, owner behavior, or same-type alerting; `look_at_player` with priority, range up to 16 blocks and probability in `[0, 1]`; and `random_look_around` with priority only (a local ±30° horizontal scan held for 2–4 seconds, using a Java idle trigger). Unsupported fields and same-priority goals competing for the same selector flag are reported, not dropped. Profiles for `1.21.40` and `1.21.70` go through the same component, event, dependency and binding gates as previous versions. The server probes do not compare the exact Bedrock scheduler or trigger cadence, validate rendering, or run private add-ons.
+
 ## Same generated mob in the offline client
 
 The existing Hinge asset/launch harness is reused. The functional fixture uses the same authored slide as a loop, so the fixed-age preview oracle is replaced by a draw-time walk-phase oracle. To run under the same software renderer/Xvfb used in CI:

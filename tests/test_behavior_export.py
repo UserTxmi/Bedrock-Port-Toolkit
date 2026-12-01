@@ -104,6 +104,86 @@ class BehaviorExportTests(unittest.TestCase):
         manifest.pop("dependencies", None)
         self.write("other/manifest.json", manifest)
 
+    def test_observation_and_retaliation_export_and_generate_with_priorities(self):
+        self.link()
+        self.entity["minecraft:entity"]["components"].update({
+            "minecraft:behavior.hurt_by_target": {"priority": 4, "alert_same_type": False, "hurt_owner": False},
+            "minecraft:behavior.look_at_player": {"priority": 5, "look_distance": 6.5, "probability": 1},
+            "minecraft:behavior.random_look_around": {"priority": 6},
+        })
+        self.write("bp/" + MEMBER, self.entity)
+        expected = [
+            {"kind": "hurt_by_target", "selector": "target", "priority": 4},
+            {"kind": "random_stroll", "selector": "goal", "priority": 4, "speed_multiplier": 1.0},
+            {"kind": "look_at_player", "selector": "goal", "priority": 5, "look_distance": 6.5, "probability": 1.0},
+            {"kind": "random_look_around", "selector": "goal", "priority": 6},
+        ]
+        self.assert_exported_with_blockers()
+        exported = json.loads((self.output / "fixture/hill_goat.goals.json").read_bytes())
+        self.assertEqual(exported["values"]["goals"], expected)
+        self.assertEqual(exported["rejected"], {})
+        self.output = self.root / "native"
+        before = self.snapshot()
+        run = self.generate()
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+        self.assertEqual(json.loads(run.stdout)["goals"]["values"]["goals"], expected)
+        java = next(self.output.rglob("PreviewMod.java")).read_text(encoding="utf-8")
+        for line in ("targetSelector.addGoal(4, new HurtByTargetGoal(this));",
+                     "goalSelector.addGoal(5, new BoundedPlayerLookGoal(this, 0x1.a000000000000p+2, 0x1.0000000000000p+0F));",
+                     "goalSelector.addGoal(6, new BoundedRandomLookGoal(this));"):
+            self.assertIn(line, java)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_observation_and_retaliation_reject_unmapped_options_before_generation(self):
+        self.link()
+        components = self.entity["minecraft:entity"]["components"]
+        for goal, settings, reason in (
+            ("hurt_by_target", {"alert_same_type": True}, "unsupported alert_same_type: expected false"),
+            ("hurt_by_target", {"hurt_owner": True}, "unsupported hurt_owner: expected false"),
+            ("hurt_by_target", {"entity_types": [{"filters": {}}]}, "unsupported component fields: entity_types"),
+            ("look_at_player", {"angle_of_view_horizontal": 30}, "unsupported component fields: angle_of_view_horizontal"),
+            ("look_at_player", {"look_distance": 17}, "look_distance must be a positive number no greater than 16 Java blocks"),
+            ("look_at_player", {"probability": True}, "probability must be a Java float in [0, 1]"),
+            ("random_look_around", {"look_time": [1, 9]}, "unsupported component fields: look_time"),
+        ):
+            with self.subTest(goal=goal, settings=settings):
+                key = "minecraft:behavior." + goal
+                components[key] = {"priority": 5} | settings
+                self.write("bp/" + MEMBER, self.entity)
+                try:
+                    self.reject(self.generate, f"{ENTITY}: {key}: {reason}")
+                finally:
+                    del components[key]
+
+    def test_reported_entity_formats_keep_existing_component_gates(self):
+        self.link()
+        for version in ("1.21.40", "1.21.70"):
+            with self.subTest(version=version):
+                self.output = self.root / version
+                self.entity["format_version"] = version
+                self.write("bp/" + MEMBER, self.entity)
+                before = self.snapshot()
+                run = self.generate()
+                self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+                report = json.loads(run.stdout)
+                self.assertEqual(report["entity_id"], ENTITY)
+                self.assertEqual(self.snapshot(), before)
+                self.output = self.root / (version + "-export")
+                self.assert_exported_with_blockers()
+                exported = json.loads((self.output / "fixture/hill_goat.goals.json").read_bytes())
+                self.assertEqual(exported["values"], report["goals"]["values"])
+                self.output = self.root / (version + "-blocked")
+                components = self.entity["minecraft:entity"]["components"]
+                components["minecraft:behavior.random_stroll"]["interval"] = 4
+                components["minecraft:interact"] = {}
+                self.write("bp/" + MEMBER, self.entity)
+                reasons = ("minecraft:behavior.random_stroll: unsupported component fields: interval",
+                           "minecraft:interact: direct player interaction has no supported conversion")
+                self.reject(self.generate, f"{ENTITY}: {'; '.join(reasons)}")
+                self.assert_exported_with_blockers(*reasons)
+                del components["minecraft:behavior.random_stroll"]["interval"]
+                del components["minecraft:interact"]
+
     def test_linked_rp_default_render_controller_override_blocks_native_only(self):
         self.link()
         path = "rp/render_controllers/override.json"

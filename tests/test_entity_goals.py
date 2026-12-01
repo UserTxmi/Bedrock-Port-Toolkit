@@ -113,6 +113,30 @@ class EntityGoalTests(unittest.TestCase):
             "minecraft:behavior.tempt": "goal priority 0 is shared by movement goals",
         })
 
+    def test_same_selector_look_and_target_ties_are_explicitly_rejected(self):
+        profile = analyze_goals(ground() | components(
+            behavior__hurt_by_target={"priority": 2}, behavior__nearest_attackable_target=target(),
+            behavior__look_at_player={"priority": 3}, behavior__random_look_around={"priority": 3},
+        ))
+        self.assertEqual(profile["values"]["goals"], [])
+        self.assertEqual(profile["rejected"], {
+            "minecraft:behavior.hurt_by_target": "goal priority 2 is shared by target goals",
+            "minecraft:behavior.nearest_attackable_target": "goal priority 2 is shared by target goals",
+            "minecraft:behavior.look_at_player": "goal priority 3 is shared by conflicting action goals",
+            "minecraft:behavior.random_look_around": "goal priority 3 is shared by conflicting action goals",
+        })
+
+    def test_nonconflicting_goals_can_share_an_action_priority(self):
+        source = ground() | components(behavior__look_at_player={"priority": 3},
+                                       behavior__random_stroll={"priority": 3})
+        profile = analyze_goals(source)
+        self.assertEqual(profile["rejected"], {})
+        self.assertEqual(profile["values"]["goals"], [
+            {"kind": "look_at_player", "selector": "goal", "priority": 3, "look_distance": 8.0, "probability": 0.02},
+            {"kind": "random_stroll", "selector": "goal", "priority": 3, "speed_multiplier": 1.0},
+        ])
+        self.assertEqual(analyze_goals(dict(reversed(list(source.items())))), profile)
+
     def test_independent_recognition_does_not_satisfy_dependencies(self):
         profile = analyze_goals(components(
             navigation__walk={}, behavior__melee_attack={"priority": 1},

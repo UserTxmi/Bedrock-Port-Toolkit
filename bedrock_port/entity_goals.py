@@ -1,6 +1,7 @@
 """Independent normalization for bounded, event-free Bedrock entity goals."""
 
 import re
+import struct
 import sys
 
 _PREFIX = "minecraft:"
@@ -16,7 +17,10 @@ _INTERACTIONS = {"interact", "healable", "rideable", "tameable", "breedable", "a
 _INLINE_EVENTS = {"on_target_acquired", "on_target_escape", "on_hurt", "on_hurt_by_player", "on_death",
                   "on_friendly_anger", "on_ignite", "entity_sensor", "environment_sensor", "damage_sensor", "timer"}
 _NONSTATIC = {"component_groups", "events", "spawn_rules", "spawn_rule"}
-_GOALS = {"nearest_attackable_target", "melee_attack", "random_stroll", "tempt"}
+# Resource conflicts match the generated Java goal flags. Keep target and action priorities separate.
+_GOAL_FLAGS = {"nearest_attackable_target": {"target"}, "hurt_by_target": {"target"},
+               "melee_attack": {"move", "look"}, "random_stroll": {"move"}, "tempt": {"move", "look"},
+               "look_at_player": {"look"}, "random_look_around": {"look"}}
 # These families have a bounded vanilla counterpart. This is not a general is_family translator.
 _TARGET_TYPES = {"player": "minecraft:player", "cow": "minecraft:cow"}
 
@@ -67,19 +71,40 @@ def _target(value):
             "within_radius": _number(value.get("within_radius"), "within_radius")}
 
 
+def _look_number(value, field, *, probability=False):
+    if probability:
+        if (type(value) not in (int, float) or not 0 <= value <= 1
+                or (value and not struct.unpack(">f", struct.pack(">f", value))[0])):
+            raise ValueError(f"{field} must be a Java float in [0, 1]")
+    elif type(value) not in (int, float) or not 0 < value <= 16 or value * value == 0:
+        raise ValueError(f"{field} must be a positive number no greater than 16 Java blocks")
+    return float(value) if value else 0.0
+
+
 def _goal(kind, value):
     extra = {"nearest_attackable_target": {"entity_types", "must_see", "must_reach", "within_radius", "reselect_targets"},
-             "melee_attack": {"track_target"}, "tempt": {"items", "can_get_scared"}, "random_stroll": set()}
-    is_target = kind == "nearest_attackable_target"
-    _object(value, extra[kind] | {"priority"} | (set() if is_target else {"speed_multiplier"}))
+             "melee_attack": {"track_target"}, "tempt": {"items", "can_get_scared"}, "random_stroll": set(),
+             "hurt_by_target": {"alert_same_type", "hurt_owner"}, "look_at_player": {"look_distance", "probability"},
+             "random_look_around": set()}
+    flags = _GOAL_FLAGS[kind]
+    is_target = "target" in flags
+    _object(value, extra[kind] | {"priority"} | ({"speed_multiplier"} if "move" in flags else set()))
     priority = value.get("priority")
     # Integer.MAX_VALUE is the Java selector's empty-goal sentinel priority.
     if type(priority) is not int or not 0 <= priority < 2**31 - 1:
         raise ValueError("priority must be an integer from 0 to 2147483646")
     result = {"kind": kind, "selector": "target" if is_target else "goal", "priority": priority}
-    if is_target:
+    if kind == "nearest_attackable_target":
         return result | _target(value)
-    result["speed_multiplier"] = _number(value.get("speed_multiplier", 1), "speed_multiplier")
+    if kind == "hurt_by_target":
+        for key in ("alert_same_type", "hurt_owner"):
+            if value.get(key, False) is not False:
+                raise ValueError(f"unsupported {key}: expected false")
+    elif kind == "look_at_player":
+        result["look_distance"] = _look_number(value.get("look_distance", 8), "look_distance")
+        result["probability"] = _look_number(value.get("probability", 0.02), "probability", probability=True)
+    if "move" in flags:
+        result["speed_multiplier"] = _number(value.get("speed_multiplier", 1), "speed_multiplier")
     if kind == "melee_attack":
         track = value.get("track_target", False)
         if type(track) is not bool:
@@ -141,7 +166,7 @@ def analyze_goals(components: dict) -> dict:
                 values["families"] = list(families)
             elif name.startswith("behavior."):
                 kind = name.removeprefix("behavior.")
-                if kind not in _GOALS:
+                if kind not in _GOAL_FLAGS:
                     raise ValueError("outside the supported goal subset")
                 goals[key] = _goal(kind, value)
             elif name in _INTERACTIONS:
@@ -160,18 +185,25 @@ def analyze_goals(components: dict) -> dict:
         values.pop("navigation")
         rejected[_WALK] = "conflicts with unsupported locomotion: " + ", ".join(incompatible)
 
-    # Smaller priorities win within a selector; Java target and action priority
-    # spaces are separate. Do not rely on insertion order to break MOVE ties.
-    movement_priorities = {}
+    # Do not let Java insertion order break ties between goals competing for a flag.
+    by_priority = {}
     for key, goal in goals.items():
-        if goal["selector"] == "goal":
-            movement_priorities.setdefault(goal["priority"], []).append(key)
-    for priority, keys in movement_priorities.items():
-        if len(keys) > 1:
-            for key in keys:
-                accepted.remove(key)
-                del goals[key]
-                rejected[key] = f"goal priority {priority} is shared by movement goals"
+        by_priority.setdefault((goal["selector"], goal["priority"]), []).append(key)
+    for (selector, priority), keys in by_priority.items():
+        flags = {key: _GOAL_FLAGS[goals[key]["kind"]] for key in keys}
+        for key in keys:
+            conflicts = [other for other in keys if key != other and flags[key] & flags[other]]
+            if not conflicts:
+                continue
+            if selector == "target":
+                label = "target goals"
+            elif "move" in flags[key] and all("move" in flags[other] for other in conflicts):
+                label = "movement goals"
+            else:
+                label = "conflicting action goals"
+            accepted.remove(key)
+            del goals[key]
+            rejected[key] = f"goal priority {priority} is shared by {label}"
 
     values["goals"] = sorted(goals.values(), key=lambda goal: (goal["selector"] != "target", goal["priority"]))
     values["missing_dependencies"] = _dependencies(components, accepted, goals)

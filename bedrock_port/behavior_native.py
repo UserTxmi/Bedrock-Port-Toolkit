@@ -43,7 +43,7 @@ def _validate_native(profile):
                 reject("native target max_dist and within_radius must not exceed 16 blocks")
             if goal["entity_type"] == "minecraft:cow" and "cow" in ai.get("families", ()):
                 reject("exact vanilla cow selection cannot represent the mob's own cow family")
-        elif not _float_positive(speed["value"] * goal["speed_multiplier"]):
+        elif "speed_multiplier" in goal and not _float_positive(speed["value"] * goal["speed_multiplier"]):
             reject(f"{kind}: speed_multiplier does not produce positive finite Java speed")
         if kind == "melee_attack":
             if not _float_positive(physics.get("attack_damage", 0)):

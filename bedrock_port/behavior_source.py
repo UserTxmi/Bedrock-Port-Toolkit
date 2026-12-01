@@ -11,7 +11,7 @@ from .reader import InputError, read_addon, read_definition_json, safe_path
 _ENTITY = "minecraft:entity"
 _CLIENT = "minecraft:client_entity"
 _DEFAULT_RENDER_CONTROLLER = "controller.render.default"
-_ENTITY_FORMATS = {"1.8.0", "1.10.0", "1.12.0", "1.16.0", "1.20.0", "1.21.0", "1.21.110", "1.26.0"}
+_ENTITY_FORMATS = {"1.8.0", "1.10.0", "1.12.0", "1.16.0", "1.20.0", "1.21.0", "1.21.40", "1.21.70", "1.21.110", "1.26.0"}
 _CLIENT_FORMATS = {"1.8.0", "1.10.0"}
 _DESCRIPTION_FLAGS = {"is_spawnable", "is_summonable", "is_experimental"}
 
@@ -158,7 +158,7 @@ def _custom_family_members(records):
 def _family_blockers(profiles, name, members):
     blockers = []
     for goal in profiles["goals"]["values"]["goals"]:
-        if goal["selector"] == "target":
+        if goal["kind"] == "nearest_attackable_target":
             family = goal["family"]
             for member, source in members.get(family, {}).items():
                 if member != name:

@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.util.Mth;
 import net.minecraft.resources.Identifier;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
@@ -35,6 +36,9 @@ public final class BehaviorTests implements ModInitializer {
         register("player_excluded", BehaviorTests::playerExcluded);
         register("wheat", test -> tempt(test, true));
         register("empty_hand", test -> tempt(test, false));
+        register("retaliation", BehaviorTests::retaliation);
+        register("player_look", BehaviorTests::playerLook);
+        register("idle_look", BehaviorTests::idleLook);
     }
 
     private static void register(String name, Consumer<GameTestHelper> function) {
@@ -141,6 +145,92 @@ public final class BehaviorTests implements ModInitializer {
             test.assertTrue(cow.getHealth() < cow.getMaxHealth(), "No pursuit damage with survival player present");
             test.getLevel().getServer().getPlayerList().remove(player);
             test.succeed();
+        });
+    }
+
+    private static void retaliation(GameTestHelper test) {
+        var victim = hinge(test);
+        var control = hinge(test);
+        control.snapTo(test.absolutePos(new BlockPos(2, 1, 9)), 0, 0);
+        var cow = test.spawnWithNoFreeWill(EntityTypes.COW, 7, 1, 7);
+        var attacker = test.spawnWithNoFreeWill(EntityTypes.PIG, 4, 1, 5);
+        test.runAfterDelay(15, () -> {
+            test.assertTrue(victim.getTarget() == cow && control.getTarget() == cow,
+                "Both mobs must prefer the cow before the hit");
+            float health = victim.getHealth();
+            test.assertTrue(victim.hurtServer(test.getLevel(), attacker.damageSources().mobAttack(attacker), 1),
+                "Positive retaliation control did not take damage");
+            near(test, victim.getHealth(), health - 1, "health after attributed hit");
+        });
+        test.runAfterDelay(35, () -> {
+            test.assertTrue(victim.getTarget() == attacker, "Retaliation did not displace the lower-priority cow target");
+            test.assertTrue(control.getTarget() == cow, "Unhurt neighbor acquired the attacker");
+            near(test, control.getHealth(), 13, "unhurt neighbor health");
+            test.succeed();
+        });
+    }
+
+    private static boolean running(PathfinderMob mob, String goal) {
+        return mob.getGoalSelector().getAvailableGoals().stream().anyMatch(wrapped ->
+            wrapped.isRunning() && wrapped.getGoal().getClass().getSimpleName().equals(goal));
+    }
+
+    private static void playerLook(GameTestHelper test) {
+        var mob = hinge(test);
+        var observer = player(test, "hinge_observed");
+        double startX = observer.getX();
+        var near = test.absolutePos(new BlockPos(5, 1, 6));
+        var head = mob.getYHeadRot();
+        test.onEachTick(() -> test.assertTrue(mob.getTarget() == null, "Looking started combat"));
+        test.runAfterDelay(20, () -> {
+            test.assertTrue(mob.distanceTo(observer) > 4, "Outside-range control must be beyond four blocks");
+            test.assertFalse(running(mob, "BoundedPlayerLookGoal"), "Look goal acquired an out-of-range player");
+            observer.setPos(near.getX() + 0.5, near.getY(), near.getZ() + 0.5);
+        });
+        test.runAfterDelay(35, () -> {
+            test.assertTrue(running(mob, "BoundedPlayerLookGoal") && !running(mob, "BoundedRandomLookGoal"),
+                "Player look did not win the shared LOOK flag");
+            var look = mob.getLookControl();
+            near(test, look.getWantedX(), observer.getX(), "player look X");
+            near(test, look.getWantedZ(), observer.getZ(), "player look Z");
+            test.assertTrue(Math.abs(Mth.wrapDegrees(mob.getYHeadRot() - head)) > 10, "Head did not turn toward player");
+            observer.setPos(startX, observer.getY(), observer.getZ());
+        });
+        test.runAfterDelay(48, () -> {
+            test.assertFalse(running(mob, "BoundedPlayerLookGoal"), "Look goal retained an out-of-range player");
+            test.getLevel().getServer().getPlayerList().remove(observer);
+            test.succeed();
+        });
+    }
+
+    private static void idleLook(GameTestHelper test) {
+        var mob = hinge(test);
+        var control = hinge(test);
+        control.snapTo(test.absolutePos(new BlockPos(2, 1, 9)), 0, 0);
+        var selector = control.getGoalSelector();
+        var idleGoal = selector.getAvailableGoals().stream().map(wrapped -> wrapped.getGoal())
+            .filter(goal -> goal.getClass().getSimpleName().equals("BoundedRandomLookGoal")).findFirst()
+            .orElseThrow(() -> test.assertionException("Control mob must have the same idle goal before removal"));
+        // Mob.updateControlFlags periodically re-enables LOOK; remove only the tested goal instead.
+        selector.removeGoal(idleGoal);
+        mob.getRandom().setSeed(202603L);
+        control.getRandom().setSeed(202603L);
+        var start = mob.position();
+        var head = mob.getYHeadRot();
+        var controlHead = control.getYHeadRot();
+        test.onEachTick(() -> {
+            test.assertTrue(!running(control, "BoundedRandomLookGoal"), "Control without its idle goal ran idle gaze");
+            near(test, control.getYHeadRot(), controlHead, "control head yaw");
+        });
+        test.succeedWhen(() -> {
+            test.assertTrue(running(mob, "BoundedRandomLookGoal"), "No autonomous idle glance");
+            var look = mob.getLookControl();
+            var yaw = Math.toDegrees(Math.atan2(mob.getX() - look.getWantedX(), look.getWantedZ() - mob.getZ()));
+            test.assertTrue(Math.abs(Mth.wrapDegrees(yaw - head)) <= 30.01, "Idle gaze exceeded authored default arc");
+            near(test, look.getWantedY(), mob.getEyeY(), "idle eye height");
+            test.assertTrue(Math.abs(Mth.wrapDegrees(mob.getYHeadRot() - head)) > 1, "Idle head did not turn");
+            test.assertTrue(mob.position().distanceTo(start) < 0.25 && mob.getTarget() == null,
+                "Idle glance caused walking or combat");
         });
     }
 

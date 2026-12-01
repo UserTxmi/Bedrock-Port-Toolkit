@@ -20,6 +20,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RandomStrollGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
+import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.PushReaction;
@@ -137,6 +138,125 @@ final class ExactTargetGoal extends Goal {
 """
 
 
+_PLAYER_LOOK_SOURCE = """\
+package @PACKAGE@;
+
+import java.util.EnumSet;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.player.Player;
+
+/** Keep the authored range; vanilla look targeting clamps its effective range to at least two blocks. */
+final class BoundedPlayerLookGoal extends Goal {
+    private final Mob mob;
+    private final double distanceSquared;
+    private final float probability;
+    private Player player;
+    private int ticks;
+
+    BoundedPlayerLookGoal(Mob mob, double distance, float probability) {
+        this.mob = mob;
+        this.distanceSquared = distance * distance;
+        this.probability = probability;
+        setFlags(EnumSet.of(Flag.LOOK));
+    }
+
+    private boolean visible(Player candidate) {
+        return candidate.isAlive() && !candidate.isSpectator() && !candidate.isInvisible()
+            && mob.hasLineOfSight(candidate);
+    }
+
+    @Override
+    public boolean canUse() {
+        if (mob.getRandom().nextFloat() >= probability) return false;
+        player = null;
+        double nearest = distanceSquared;
+        for (var candidate : getServerLevel(mob).players()) {
+            double distance = mob.distanceToSqr(candidate);
+            if (distance <= nearest && visible(candidate)) {
+                player = candidate;
+                nearest = distance;
+            }
+        }
+        return player != null;
+    }
+
+    @Override
+    public boolean canContinueToUse() {
+        return ticks > 0 && player.level() == mob.level() && mob.distanceToSqr(player) <= distanceSquared
+            && visible(player);
+    }
+
+    @Override
+    public void start() {
+        ticks = 40 + mob.getRandom().nextInt(41);
+    }
+
+    @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
+    @Override
+    public void tick() {
+        --ticks;
+        mob.getLookControl().setLookAt(player);
+    }
+}
+"""
+
+
+_RANDOM_LOOK_SOURCE = """\
+package @PACKAGE@;
+
+import java.util.EnumSet;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.goal.Goal;
+
+/** Bounded idle glance: the vanilla Java random-look goal also locks MOVE and scans 360 degrees. */
+final class BoundedRandomLookGoal extends Goal {
+    private final Mob mob;
+    private double dx;
+    private double dz;
+    private int ticks;
+
+    BoundedRandomLookGoal(Mob mob) {
+        this.mob = mob;
+        setFlags(EnumSet.of(Flag.LOOK));
+    }
+
+    @Override
+    public boolean canUse() {
+        return mob.getRandom().nextFloat() < 0.02F;
+    }
+
+    @Override
+    public boolean canContinueToUse() {
+        return ticks > 0;
+    }
+
+    @Override
+    public void start() {
+        double yaw = Math.toRadians(mob.getYRot() + 60 * mob.getRandom().nextDouble() - 30);
+        dx = -Math.sin(yaw);
+        dz = Math.cos(yaw);
+        ticks = 40 + mob.getRandom().nextInt(41);
+    }
+
+    @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
+    @Override
+    public void tick() {
+        --ticks;
+        mob.getLookControl().setLookAt(mob.getX() + dx, mob.getEyeY(), mob.getZ() + dz);
+    }
+}
+"""
+
+
 def _number(value):
     """Emit a Java double with exact binary64 value, including subnormals."""
     return float(value).hex()
@@ -152,7 +272,7 @@ def sources(profile, mod, package, *, locomotion):
     if "knockback_resistance" in physics:
         attributes["KNOCKBACK_RESISTANCE"] = physics["knockback_resistance"]["value"]
     goals = []
-    has_target = False
+    has_target = has_player_look = has_random_look = False
     for goal in profile["goals"]["values"]["goals"]:
         kind = goal["kind"]
         if kind == "nearest_attackable_target":
@@ -161,6 +281,15 @@ def sources(profile, mod, package, *, locomotion):
             implementation = (f"ExactTargetGoal(this, net.minecraft.world.entity.EntityTypes.{entity_type}, "
                               f"{_number(goal['max_dist'])}, {_number(goal['within_radius'])}, "
                               f"{str(goal['must_reach']).lower()})")
+        elif kind == "hurt_by_target":
+            implementation = "HurtByTargetGoal(this)"
+        elif kind == "look_at_player":
+            has_player_look = True
+            implementation = (f"BoundedPlayerLookGoal(this, {_number(goal['look_distance'])}, "
+                              f"{_number(goal['probability'])}F)")
+        elif kind == "random_look_around":
+            has_random_look = True
+            implementation = "BoundedRandomLookGoal(this)"
         else:
             speed = _number(goal["speed_multiplier"])
             if kind == "melee_attack":
@@ -205,4 +334,8 @@ def sources(profile, mod, package, *, locomotion):
     result["PreviewMod.java"] = main
     if has_target:
         result["ExactTargetGoal.java"] = _TARGET_SOURCE.replace("@PACKAGE@", package)
+    if has_player_look:
+        result["BoundedPlayerLookGoal.java"] = _PLAYER_LOOK_SOURCE.replace("@PACKAGE@", package)
+    if has_random_look:
+        result["BoundedRandomLookGoal.java"] = _RANDOM_LOOK_SOURCE.replace("@PACKAGE@", package)
     return result
