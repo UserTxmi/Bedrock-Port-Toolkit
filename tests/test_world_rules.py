@@ -1,5 +1,9 @@
 from copy import deepcopy
 import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from bedrock_port.custom_biomes import CustomBiomeResolver, plan_custom_biome, plan_custom_biome_rule
@@ -180,15 +184,69 @@ class FeatureRuleTests(unittest.TestCase):
                 document["minecraft:feature_rules"]["distribution"].update(fields)
                 self.check_manual(document, reason)
 
+    def test_reported_xyz_heightmap_preserves_pre_z_dependency(self):
+        document = native_surface_rule()
+        distribution = document["minecraft:feature_rules"]["distribution"]
+        for y in ("query.heightmap((v.worldx??0), (v.worldz??0))+ -1",
+                  "query.heightmap((v.worldx??0), (v.worldz??0)) +0"):
+            with self.subTest(y=y):
+                distribution.update(y=y, coordinate_eval_order="xyz")
+                order = ("unsupported coordinate evaluation order xyz: heightmap reads worldz before Z scatter; "
+                         "Java heightmap reads the scattered Z")
+                self.check_manual(document, order, self.fail)
+        document["minecraft:feature_rules"]["conditions"]["placement_pass"] = "first_pass"
+        self.check_manual(document, "unsupported feature rule placement pass: first_pass must precede Bedrock underground "
+                          f"passes; Java RAW_GENERATION already follows terrain generation; {order}", self.fail)
+
+    def test_convert_keeps_issue12_rules_unattached(self):
+        from tests.frontier_probe import build
+
+        with TemporaryDirectory() as directory:
+            source, target = (Path(directory) / name for name in ("bedrock", "java"))
+            build(source, "issue12")
+            before = {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}
+            result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", "convert", str(source), str(target)],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            report = json.loads(result.stdout)
+            self.assertEqual(result.stdout, json.dumps(report, sort_keys=True, indent=2) + "\n")
+            self.assertEqual({p: p.read_bytes() for p in source.rglob("*") if p.is_file()}, before)
+            self.assertEqual(report["counts"], {"planned": 10, "emitted": 10, "unsupported": 4})
+            rows = {r["id"]: r for r in report["inventory"]["entries"] if r["type"] == "feature_rule"}
+            blockers = {
+                "first": "first_pass must precede Bedrock underground passes; Java RAW_GENERATION already follows terrain generation",
+                "before_surface": "before_surface_pass must follow underground passes and precede surface_pass; Java terrain surfaces already exist before UNDERGROUND_ORES",
+                "final": "final_pass must follow Bedrock after_sky_pass; Java TOP_LAYER_MODIFICATION has no verified sky-pass counterpart or end-of-pass hook",
+                "pre_z": None,
+            }
+            for name, detail in blockers.items():
+                with self.subTest(rule=name):
+                    row = rows[f"frontier_survey:{name}_rule"]
+                    order = "unsupported coordinate evaluation order xyz: heightmap reads worldz before Z scatter; Java heightmap reads the scattered Z"
+                    reason = f"unsupported feature rule placement pass: {detail}" if detail else order
+                    self.assertEqual((row["status"], row["compatibility"], row["reason"]),
+                                     ("unsupported", "manual", reason))
+                    self.assertEqual((row["data"]["emission"], row["data"]["attachment"]),
+                                     ("not_planned", "not_planned"))
+                    self.assertFalse(list(target.rglob(f"{name}_rule.json")))
+            self.assertTrue(list(target.rglob("tuff_rule.json")))
+            self.assertTrue(list(target.rglob("diamond.json")))
+
     def test_stage_missing_filter_and_unresolved_dependencies_are_manual(self):
         document = native_surface_rule()
         self.check_manual(document, "unresolved configured feature: fixture:marker", lambda _: None)
         self.check_manual(document, "invalid configured feature identifier", lambda _: "fixture:../missing")
         conditions = document["minecraft:feature_rules"]["conditions"]
-        for stage in ("sky_pass", "first_pass", "before_surface_pass", "final_pass"):
+        for stage, detail in (
+            ("sky_pass", ""),
+            ("first_pass", "first_pass must precede Bedrock underground passes; Java RAW_GENERATION already follows terrain generation"),
+            ("before_surface_pass", "before_surface_pass must follow underground passes and precede surface_pass; Java terrain surfaces already exist before UNDERGROUND_ORES"),
+            ("final_pass", "final_pass must follow Bedrock after_sky_pass; Java TOP_LAYER_MODIFICATION has no verified sky-pass counterpart or end-of-pass hook"),
+        ):
             with self.subTest(stage=stage):
                 conditions["placement_pass"] = stage
-                self.check_manual(document, "unsupported feature rule placement pass", self.fail)
+                reason = "unsupported feature rule placement pass" + (f": {detail}" if detail else "")
+                self.check_manual(document, reason, self.fail)
         del conditions["minecraft:biome_filter"]
         self.check_manual(document, "expected placement_pass and minecraft:biome_filter")
 

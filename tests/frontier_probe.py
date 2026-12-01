@@ -21,7 +21,9 @@ _OVERWORLD = "minecraft:overworld"
 _BIOMES = {_INCLUDED: _NS + "saltflat", _EXCLUDED: _NS + "drybank"}
 _MARKERS = {"emerald": "emerald_block", "tuff": "chiseled_tuff_bricks"}
 _RULES = [_NS + name + "_rule" for name in _MARKERS]
-_VARIANTS = ("fixed", "random", "omitted")
+_VARIANTS = ("fixed", "random", "omitted", "issue12")
+_REJECTED = {"first": "first_pass", "before_surface": "before_surface_pass",
+             "final": "final_pass", "pre_z": "surface_pass"}
 _UNDERGROUND_Y = (-40, -36)
 _SAMPLE = dict(version="26.3", noise=_OVERWORLD, seed=62231, min_y=-64, max_y=319)
 _COORDS = {(dim, x, z) for dim in (_OVERWORLD, *_BIOMES) for x in (-16, -15) for z in (32, 33)}
@@ -81,6 +83,20 @@ def build(pack, variant="fixed"):
             body["distribution"].update(coordinate_eval_order="xyz",
                 y={"distribution": "uniform", "extent": list(_UNDERGROUND_Y)})
         documents[f"feature_rules/{name}_rule.json"] = rule
+    if variant == "issue12":
+        documents["features/diamond.json"] = _definition("single_block_feature", "diamond", **{
+            "places_block": "minecraft:diamond_block", "may_replace": ["minecraft:air"],
+            "enforce_placement_rules": False, "enforce_survivability_rules": False,
+        })
+        for name, stage in _REJECTED.items():
+            rule = _rule(name, _NS + "saltflat", 12)
+            body = rule["minecraft:feature_rules"]
+            body["description"]["places_feature"] = _NS + "diamond"
+            body["conditions"]["placement_pass"] = stage
+            if name == "pre_z":
+                body["distribution"].update(coordinate_eval_order="xyz",
+                    y="query.heightmap((v.worldx??0), (v.worldz??0)) +0")
+            documents[f"feature_rules/{name}_rule.json"] = rule
     facing = {} if variant == "omitted" else {"facing_direction": "west" if variant == "fixed" else "random"}
     documents["features/sundial.json"] = _definition("structure_template_feature", "sundial",
         structure_name=_NS + "sundial", **facing, constraints={"grounded": {}, "unburied": {},
@@ -106,6 +122,11 @@ def _source(candidate, variant="fixed"):
         "biome/saltflat.json", "biome/drybank.json", "feature/emerald.json", "feature/tuff.json",
         "feature/sundial.json", "placed_feature/emerald_rule.json", "placed_feature/tuff_rule.json",
         "placed_feature/sundial_rule.json"))]
+    if variant == "issue12":
+        resources.append(_DATA + "worldgen/feature/diamond.json")
+        if any(f"{_GENERATED}resources/{_DATA}{folder}/{name}_rule.json" in files
+               for name in _REJECTED for folder in ("worldgen/placed_feature", "fabric/biome_modifier")):
+            raise ValueError("unexpected emission for a rejected issue #12 rule")
     for name in (_INITIALIZER, f"{_GENERATED}java/{_RUNTIME}.java", *(
                  f"{_GENERATED}resources/{p}" for p in resources)):
         if name not in files:
@@ -197,6 +218,8 @@ def _read_report(path, active, variant="fixed"):
             raise ValueError("invalid sundial footprint")
         if not active and (structures or any(chunk[k] for k in _MARKERS)):
             raise ValueError("control contains markers")
+        if variant == "issue12" and (type(chunk.get("diamond")) is not int or chunk["diamond"] != 0):
+            raise ValueError("unexpected issue #12 rejection marker")
         if dim != _INCLUDED and any(chunk[k] for k in _MARKERS):
             raise ValueError("custom marker outside included biome")
         for name in _MARKERS:
@@ -308,7 +331,7 @@ def main():
     check_mode.add_argument("output", type=Path)
     for mode in (build_mode, source_mode, native, check_mode):
         mode.add_argument("--variant", choices=_VARIANTS, default="fixed",
-                          help="fixed baseline, explicit random, or omitted (Bedrock defaults to random)")
+                          help="fixed, explicit random, omitted orientation, or issue #12 matched witness")
     args = parser.parse_args()
     try:
         if args.mode == "build":

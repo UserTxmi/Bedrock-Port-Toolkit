@@ -43,7 +43,7 @@ public final class FrontierProbe implements ModInitializer {
     private record Sundial(int[] corner, String facing, List<String> cells, List<Boolean> support) {}
     private record Sample(String dimension, String source, int x, int z, boolean full, String terrain,
                           TreeSet<String> biomes, int emerald, int tuff, List<Integer> tuff_heights,
-                          List<Sundial> structures) {}
+                          List<Sundial> structures, int diamond) {}
     private record Report(String version, String noise, long seed, int min_y, int max_y,
                           Map<String, List<String>> attached, List<Sample> chunks) {}
 
@@ -128,7 +128,7 @@ public final class FrontierProbe implements ModInitializer {
             var biomes = new TreeSet<String>();
             var structures = new ArrayList<Sundial>();
             var tuffHeights = new ArrayList<Integer>();
-            int emerald = 0;
+            int emerald = 0, diamond = 0;
             for (int bx = x * 16; bx < (x + 1) * 16; bx++) {
                 for (int bz = z * 16; bz < (z + 1) * 16; bz++) {
                     // Compare unpopulated columns, not vanilla feature RNG after attachment changes.
@@ -136,6 +136,7 @@ public final class FrontierProbe implements ModInitializer {
                     for (int y = MIN_Y; y <= MAX_Y; y++) {
                         var state = chunk.getBlockState(cursor.set(bx, y, bz));
                         if (state.is(Blocks.EMERALD_BLOCK)) emerald++;
+                        if (state.is(Blocks.DIAMOND_BLOCK)) diamond++;
                         if (state.is(Blocks.CHISELED_TUFF_BRICKS)) tuffHeights.add(y);
                         if (state.is(Blocks.CRYING_OBSIDIAN)) structures.add(sundial(level, bx, y, bz));
                         int id = Block.getId(base.getBlock(y));
@@ -152,7 +153,7 @@ public final class FrontierProbe implements ModInitializer {
             }
             results.add(new Sample(level.dimension().identifier().toString(), fixedBiome == null ? "multi_noise" : "fixed",
                     x, z, true, HexFormat.of().formatHex(terrain.digest()), biomes, emerald, tuffHeights.size(),
-                    tuffHeights, structures));
+                    tuffHeights, structures, diamond));
         }
     }
 

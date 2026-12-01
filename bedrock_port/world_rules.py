@@ -19,11 +19,25 @@ _FILTER = "minecraft:biome_filter"
 _ID = re.compile(r"([a-z0-9_][a-z0-9_.-]*):([a-z0-9_./-]+)")
 _VERSION = re.compile(r"1\.[0-9]{1,3}\.[0-9]{1,3}")
 _HEIGHTMAP = re.compile(r"(?:query|q)\.heightmap\(\s*(?:variable|v)\.worldx,\s*(?:variable|v)\.worldz\s*\)")
+# Recognize the reported fallback form for diagnostics only, not as a Molang evaluator.
+_PRE_Z_HEIGHTMAP = re.compile(
+    r"(?:query|q)\.heightmap\(\s*\(\s*(?:variable|v)\.worldx\s*\?\?\s*0\s*\),"
+    r"\s*\(\s*(?:variable|v)\.worldz\s*\?\?\s*0\s*\)\s*\)\s*(?:\+\s*-?[0-9]+)?"
+)
+_XYZ_HEIGHTMAP_REASON = ("unsupported coordinate evaluation order xyz: heightmap reads worldz before Z scatter; "
+                         "Java heightmap reads the scattered Z")
 _BIOMES = {"desert": "minecraft:desert", "overworld": "#minecraft:is_overworld"}
 _STAGES = {
     "surface_pass": "VEGETAL_DECORATION",
     "after_surface_pass": "VEGETAL_DECORATION",
     "underground_pass": "UNDERGROUND_ORES",
+}
+_STAGE_BLOCKERS = {
+    "first_pass": "first_pass must precede Bedrock underground passes; Java RAW_GENERATION already follows terrain generation",
+    "before_surface_pass": ("before_surface_pass must follow underground passes and precede surface_pass; "
+                            "Java terrain surfaces already exist before UNDERGROUND_ORES"),
+    "final_pass": ("final_pass must follow Bedrock after_sky_pass; Java TOP_LAYER_MODIFICATION has no verified "
+                   "sky-pass counterpart or end-of-pass hook"),
 }
 
 
@@ -126,6 +140,13 @@ def _height(value):
     return {"type": "minecraft:height_range", "height": height}
 
 
+def _pre_z_heightmap(distribution):
+    if isinstance(distribution, dict) and distribution.get("coordinate_eval_order") == "xyz":
+        y = distribution.get("y")
+        return isinstance(y, str) and _PRE_Z_HEIGHTMAP.fullmatch(y) is not None
+    return False
+
+
 def _placement(distribution):
     required = {"iterations", "x", "y", "z"}
     _require(isinstance(distribution, dict) and required <= distribution.keys()
@@ -133,6 +154,7 @@ def _placement(distribution):
     order = distribution.get("coordinate_eval_order", "xzy")
     y = distribution["y"]
     if order == "xyz":
+        _require(not _pre_z_heightmap(distribution), _XYZ_HEIGHTMAP_REASON)
         # Java's in_square samples both horizontal axes before the height modifier.
         # Reordering independent heights preserves the distribution, not RNG order.
         try:
@@ -176,6 +198,11 @@ def plan_feature_rule(document: object, resolve_feature: Callable[[str], str | N
         _require(isinstance(conditions, dict) and conditions.keys() == {"placement_pass", _FILTER},
                  "expected placement_pass and minecraft:biome_filter")
         stage = conditions["placement_pass"]
+        if isinstance(stage, str) and stage in _STAGE_BLOCKERS:
+            reason = f"unsupported feature rule placement pass: {_STAGE_BLOCKERS[stage]}"
+            if _pre_z_heightmap(body["distribution"]):
+                reason += f"; {_XYZ_HEIGHTMAP_REASON}"
+            raise ValueError(reason)
         _require(isinstance(stage, str) and stage in _STAGES, "unsupported feature rule placement pass")
         selector = _biome_selector(conditions[_FILTER])
         placement = _placement(body["distribution"])
