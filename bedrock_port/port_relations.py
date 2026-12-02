@@ -38,9 +38,11 @@ def texture_path(value):
 
 
 class Relations:
-    def __init__(self, nodes, closures, unreadable):
+    def __init__(self, nodes, closures, unreadable, *, strict_ids=False):
         self.closures = closures
         self.unreadable = unreadable
+        self.strict_ids = strict_ids
+        self.requirement_scopes = {}
         self.index = defaultdict(lambda: defaultdict(list))
         for node in nodes:
             family = node["kind"]
@@ -94,9 +96,19 @@ class Relations:
                     found = rows[0]
                 if ambiguous:
                     break
-            self.resolutions[key] = (None, "ambiguous") if ambiguous else (found, "resolved" if found else
-                                            "not_visible" if seen else "missing")
+            if ambiguous:
+                result = None, "ambiguous"
+            elif self.strict_ids and field == "id" and self._unreadable_in(allowed, kinds):
+                # A readable declaration cannot prove uniqueness when a visible
+                # member of the same declaration kind cannot supply its ID.
+                result = None, "unknown"
+            else:
+                result = found, "resolved" if found else "not_visible" if seen else "missing"
+            self.resolutions[key] = result
         return self.resolutions[key]
+
+    def _unreadable_in(self, allowed, kinds):
+        return any(not allowed.isdisjoint(self.unreadable.get(kind, ())) for kind in kinds)
 
     def reference(self, node, value, kinds, field_at, *, field="id", scope=None, external=False,
                   necessity="required", certainty="proven", phase="implementation", unreadable_kinds=()):
@@ -110,11 +122,17 @@ class Relations:
         else:
             allowed = self.closures[node["pack_uuid"]] if scope is None else scope
             # A failed parse cannot establish an ID, even for a matching filename.
-            if resolution in {"missing", "not_visible"} and any(
-                    not allowed.isdisjoint(self.unreadable.get(kind, ())) for kind in unreadable_kinds):
+            if (external and self.strict_ids and field == "id" and value.startswith("minecraft:")
+                    and resolution == "unknown"):
+                # Built-in references are not declarations in the custom registry.
+                resolution = "missing"
+            if resolution in {"missing", "not_visible"} and self._unreadable_in(allowed, unreadable_kinds):
                 resolution = "unknown"
+            if resolution == "unknown":
                 evidence["reason"] = _UNPARSEABLE
                 attrs["certainty"] = "uncertain"
+            if self.strict_ids and scope is not None:
+                self.requirement_scopes[len(self.requirements)] = scope
             self.unresolved(node, value, kinds, "external" if external and resolution == "missing" else resolution,
                             evidence, **attrs)
 
@@ -133,13 +151,11 @@ def recipe_references(graph, node, kind, body, *, dossier=False):
     else:
         return
     item_kinds = ("item", "block")
-    unreadable = item_kinds if dossier else ()
     if kind == "recipe_shapeless" or (dossier and kind == "recipe_shaped"):
         for i, value in enumerate(arr(body.get("unlock"))):
             target = authored_id(obj(value).get("item"), bare=True)
             graph.reference(node, target, item_kinds, f"unlock[{i}]", necessity="optional",
-                            phase="validation", external=bool(target and target.startswith("minecraft:")),
-                            unreadable_kinds=unreadable if target and not target.startswith("minecraft:") else ())
+                            phase="validation", external=bool(target and target.startswith("minecraft:")))
     if dossier and kind == "recipe_shaped" and isinstance(body.get("result"), list):
         refs[-1:] = [(f"result[{i}]", value) for i, value in enumerate(body["result"])]
     for field, value in refs:
@@ -151,8 +167,7 @@ def recipe_references(graph, node, kind, body, *, dossier=False):
         target = authored_id(obj(value).get("item") if isinstance(value, dict) else value,
                              bare=kind != "recipe_shaped")
         graph.reference(node, target, item_kinds, field,
-                        external=bool(target and target.startswith("minecraft:")),
-                        unreadable_kinds=unreadable if target and not target.startswith("minecraft:") else ())
+                        external=bool(target and target.startswith("minecraft:")))
 
 
 def loot_references(graph, node, document, *, unreadable_rows=None):
@@ -163,11 +178,10 @@ def loot_references(graph, node, document, *, unreadable_rows=None):
             field = f"pools[{i}].entries[{j}].name"
             if entry.get("type") == "item":
                 target = authored_id(entry.get("name"), bare=True)
-                external = bool(target and target.startswith("minecraft:"))
-                graph.reference(node, target, ("item", "block"), field, phase="validation", external=external,
-                                unreadable_kinds=("item", "block") if unreadable_rows is not None and not external else ())
+                graph.reference(node, target, ("item", "block"), field, phase="validation",
+                                external=bool(target and target.startswith("minecraft:")))
             elif entry.get("type") == "loot_table":
-                target = loot_path(entry.get("name"))
+                target = loot_reference_path(graph, node, entry, "name", field, dossier=unreadable_rows is not None)
                 if unreadable_rows is not None and target is not None:
                     candidate, _ = graph.resolve(node["pack_uuid"], target, ("loot_table",), "path")
                     if candidate is not None and candidate["key"] in unreadable_rows:
@@ -188,9 +202,7 @@ def block_placement_reference(graph, node, document):
     pointer = BLOCK_PLACER_POINTER
     attrs = dict(necessity="optional", phase="validation")
     if target is not None:
-        graph.reference(node, target, ("block",), pointer,
-                        external=target.startswith("minecraft:"), unreadable_kinds=("block",)
-                        if not target.startswith("minecraft:") else (), **attrs)
+        graph.reference(node, target, ("block",), pointer, external=target.startswith("minecraft:"), **attrs)
     else:
         graph.unresolved(node, None, ("block",), "unknown",
                          dict(kind="source_reference", path=node["path"], field=pointer,
@@ -204,6 +216,19 @@ def loot_path(value):
         except InputError:
             pass
     return None
+
+
+def loot_reference_path(graph, node, container, key, field, *, dossier):
+    """Validate a declared loot path without looking it up or normalizing it."""
+    value = container.get(key)
+    path = loot_path(value)
+    if path is None and dossier and key in container:
+        literal = value if isinstance(value, str) and len(value) <= 512 else None
+        evidence = dict(kind="source_reference", path=node["path"], field=field, reason="Unsupported loot table path")
+        if literal is not None:
+            evidence["value"] = literal
+        graph.unresolved(node, literal, ("loot_table",), "unknown", evidence, certainty="uncertain")
+    return path
 
 
 def world_references(graph, node, document, data):

@@ -11,7 +11,7 @@ from .generator import block_loot_location
 from .geometry import parse_geometry
 from .planner import _dependencies, _identifier, _png, _source, plan_packs
 from .port_relations import (
-    Relations, authored_id, block_placement_reference, loot_path, loot_references, obj, recipe_references,
+    Relations, authored_id, block_placement_reference, loot_reference_path, loot_references, obj, recipe_references,
     texture_path, world_references,
 )
 from .reader import InputError, read_addon, read_definition_json
@@ -314,7 +314,7 @@ def _inventory(packs, *, dossier=None) -> dict:
             lookup = pack.uuid, source
             entry = plan_entries.get(lookup)
             if path.lower().endswith(".json") and folder in {"models", "animations", "animation_controllers"}:
-                if error and pack.kind == "resources":
+                if error and (pack.kind == "resources" or dossier is not None):
                     # Both animation folders are read by the same declaration parser.
                     kinds = ("model",) if folder == "models" else ("animation", "animation_controller")
                     for kind in kinds:
@@ -336,8 +336,11 @@ def _inventory(packs, *, dossier=None) -> dict:
                 dossier["documents"][pack.uuid, path] = doc
                 if error:
                     dossier["unreadable"][node["key"]] = error
-                    if pack.kind == "data" and folder in {"items", "blocks"}:
-                        unreadable[folder[:-1]].add(pack.uuid)
+                    if pack.kind == "data":
+                        hidden_kind = {"items": "item", "blocks": "block", "entities": "entity", "biomes": "biome",
+                                       "features": "world_feature"}.get(folder)
+                        if hidden_kind is not None:
+                            unreadable[hidden_kind].add(pack.uuid)
             document = obj(doc)
             if node["kind"] in {"entity", "client_entity", "spawn_rules"}:
                 identifier = obj(obj(document.get(f"minecraft:{node['kind']}")).get("description")).get("identifier")
@@ -382,7 +385,7 @@ def _inventory(packs, *, dossier=None) -> dict:
         if other_issues[node["pack_uuid"]] and node["status"] != "blocked":
             node.update(status="blocked", reason=_short("; ".join(other_issues[node["pack_uuid"]])))
 
-    graph = Relations(nodes, closures, unreadable)
+    graph = Relations(nodes, closures, unreadable, strict_ids=dossier is not None)
     if dossier is not None:
         dossier.update(graph=graph, patterns=patterns, registrations=registrations, scripts=script_report["packs"])
     loot_outputs = defaultdict(dict)
@@ -438,7 +441,8 @@ def _inventory(packs, *, dossier=None) -> dict:
                         node, block, model, tread, effective.script_blockers.get(uuid),
                         script_bindings.get((uuid, node["path"])),
                     )
-            path = loot_path(obj(block.get("components")).get("minecraft:loot"))
+            path = loot_reference_path(graph, node, obj(block.get("components")), "minecraft:loot",
+                                       "components.minecraft:loot", dossier=dossier is not None)
             if path is not None:
                 table, resolution = graph.resolve(uuid, path, ("loot_table",), "path")
                 evidence = dict(kind="source_reference", path=node["path"], field="components.minecraft:loot", value=path)

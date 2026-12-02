@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -53,6 +55,97 @@ class FamilyReportTests(unittest.TestCase):
     def contents(self):
         return {path.relative_to(self.root).as_posix(): path.read_bytes()
                 for path in self.root.rglob('*') if path.is_file()}
+
+    def cli(self, command, *args):
+        before = self.contents()
+        run = subprocess.run([sys.executable, '-B', '-m', 'bedrock_port', command, str(self.root), *args],
+                             capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(self.contents(), before)
+        self.assertEqual((run.returncode, run.stderr), (0, ''))
+        report = json.loads(run.stdout)
+        self.assertEqual(run.stdout, json.dumps(report, indent=2, sort_keys=True) + '\n')
+        return report
+
+    def test_cli_geometry_requires_unique_readable_scope_before_stair_hint(self):
+        self.pack('art', OTHER, kind='resources')
+        self.pack('logic', MAIN, dependencies=(OTHER,))
+        self.pack('unlinked', '00000000-0000-4000-8000-000000000030', kind='resources')
+        model_path = 'models/step.geo.json'
+        opaque = 'models/unreadable.json'
+        geometry = 'geometry.craft.step'
+        model = {'description': {'identifier': geometry, 'texture_width': 64, 'texture_height': 64},
+                 'bones': [{'name': 'step', 'cubes': [
+                     {'origin': [-8, 0, -8], 'size': [16, 8, 16], 'uv': [0, 0]},
+                     {'origin': [-8, 8, 0], 'size': [16, 8, 8], 'uv': [0, 24]}]}]}
+        self.put(f'art/{model_path}', {'format_version': '1.12.0', 'minecraft:geometry': [model]})
+        self.definition('logic/blocks/step.json', 'block', 'craft:step',
+                        description={'identifier': 'craft:step', 'traits': {
+                            'minecraft:placement_position': {'enabled_states': ['minecraft:vertical_half']},
+                            'minecraft:placement_direction': {'enabled_states': ['minecraft:cardinal_direction']}}},
+                        components={'minecraft:geometry': {'identifier': geometry}})
+        self.put(f'unlinked/{opaque}', '{')
+        self.put('art/animations/unreadable.json', '{')
+        control = self.cli('family-report', '--family', 'block', '--id', 'craft:step')
+        self.assertEqual([node['path'] for node in control['related']], [model_path])
+        self.assertEqual([hint['kind'] for hint in control['hints']], ['stair_shape_candidate'])
+        self.put(f'art/{opaque}', '{')
+        inspect = self.cli('inspect', '--unified', '--details')
+        step, = [node for node in inspect['nodes'] if node.get('id') == 'craft:step']
+        self.assertIn('shape_candidate', step)
+        self.assertEqual([edge['certainty'] for edge in inspect['edges'] if edge['dependent'] == step['key']], ['proven'])
+        report = self.cli('family-report', '--family', 'block', '--id', 'craft:step')
+        self.assertEqual((report['status'], report['related'], report['links'], report['hints']), ('ok', [], [], []))
+        self.assertNotIn('shape_candidate', report['primary'][0])
+        self.assertNotIn(model_path, {fact['locator']['path'] for fact in report['facts']})
+        self.assertIn(geometry, {fact['value'] for fact in report['facts'] if fact['subject'] == 'geometry'})
+        missing, = report['unresolved']
+        self.assertEqual((missing['target'], missing['resolution'], missing['certainty'], missing['phase']),
+                         (geometry, 'unknown', 'uncertain', 'implementation'))
+        self.assertEqual(missing['evidence'], {'kind': 'source_reference', 'path': 'blocks/step.json',
+                         'field': 'components.minecraft:geometry', 'value': geometry,
+                         'reason': 'Visible candidate definition JSON could not be parsed'})
+        self.assertEqual((missing['locator']['pack_uuid'], missing['locator']['source'], missing['locator']['entry']),
+                         (MAIN, 'logic/blocks/step.json', '$'))
+        self.assertEqual([row['pack_uuid'] for row in report['coverage']['unreadable'] if row['path'] == opaque], [OTHER])
+        reverse = self.cli('family-report', '--family', 'model', '--id', geometry)
+        self.assertEqual(([node['path'] for node in reverse['primary']], reverse['related'], reverse['links']),
+                         ([model_path], [], []))
+        self.assertEqual(reverse['unresolved'], [missing])
+        self.put('art/models/duplicate.json', {'format_version': '1.12.0', 'minecraft:geometry': [model]})
+        duplicate = self.cli('family-report', '--family', 'block', '--id', 'craft:step')
+        self.assertEqual((duplicate['related'], duplicate['hints']), ([], []))
+        self.assertEqual([(row['resolution'], row['certainty']) for row in duplicate['unresolved']],
+                         [('ambiguous', 'proven')])
+
+    def test_cli_reverse_model_filter_respects_client_scope_not_dependency_closure(self):
+        self.pack('art', OTHER, kind='resources')
+        self.pack('logic', MAIN, kind='resources', dependencies=(OTHER,))
+        geometry = 'geometry.craft.panel'
+        self.put('art/models/panel.geo.json', {'format_version': '1.12.0', 'minecraft:geometry': [{
+            'description': {'identifier': geometry, 'texture_width': 16, 'texture_height': 16},
+            'bones': [{'name': 'panel', 'pivot': [0, 0, 0]}]}]})
+        self.definition('logic/entity/panel.json', 'client_entity', 'craft:panel',
+                        description={'identifier': 'craft:panel', 'geometry': {'default': geometry}})
+        self.put('logic/models/opaque.json', '{')
+        client = self.cli('family-report', '--family', 'entity', '--id', 'craft:panel')
+        self.assertEqual((client['links'], client['related']), ([], []))
+        finding, = client['unresolved']
+        self.assertEqual((finding['target'], finding['resolution'], finding['locator']['source']),
+                         (geometry, 'unknown', 'logic/entity/panel.json'))
+        reverse = self.cli('family-report', '--family', 'model', '--id', geometry)
+        self.assertEqual([row['source'] for row in reverse['primary']], ['art/models/panel.geo.json'])
+        self.assertEqual((reverse['related'], reverse['links'], reverse['unresolved']), ([], [], []))
+
+    def test_cli_recipe_does_not_attach_a_readable_item_if_another_candidate_is_unreadable(self):
+        self.recipe('table', 'craft:object')
+        self.definition('logic/items/object.json', 'item', 'craft:object', components={})
+        self.put('logic/blocks/not_the_identifier.json', '{')
+        report = self.cli('family-report', '--family', 'recipe', '--id', 'craft:table')
+        self.assertEqual((report['related'], report['links']), ([], []))
+        self.assertEqual({row['target']: row['resolution'] for row in report['unresolved']},
+                         {'craft:object': 'unknown', 'minecraft:stick': 'external'})
+        self.assertEqual({(row['subject'], row['value']) for row in report['facts']},
+                         {('recipe_result', 'craft:object'), ('recipe_ingredient', 'minecraft:stick')})
 
     def test_exact_selection_preserves_occurrences_and_matches_archive(self):
         self.pack('other', OTHER)
@@ -201,6 +294,38 @@ class FamilyReportTests(unittest.TestCase):
         self.assertEqual((site['status'], site['runtime']), ('observed', 'not_observed'))
         self.assertFalse(any(edge['purpose'] == 'script_registration' for edge in observed['links']))
         self.assertTrue(any(row['resolution'] == 'unproven' for row in observed['unresolved']))
+
+    def test_cli_invalid_loot_references_are_unknown_without_normalizing_paths(self):
+        unsafe = 'loot_tables/../drop.json'
+        self.put('logic/drop.json', {'pools': []})
+        self.put('logic/loot_tables/drop.json', {'pools': []})
+        self.put('logic/loot_tables/nested.json', {'pools': [{'entries': [
+            {'type': 'loot_table', 'name': unsafe}]}]})
+        self.definition('logic/blocks/reject.json', 'block', 'craft:reject',
+                        components={'minecraft:loot': unsafe})
+        self.definition('logic/blocks/omit.json', 'block', 'craft:omit', components={})
+        cases = (
+            ('block', 'blocks/reject.json', 'components.minecraft:loot', 'loot_link', 'loot_link'),
+            ('loot_table', 'loot_tables/nested.json', 'pools[0].entries[0].name', 'loot_entry', 'loot_entry_name'),
+        )
+        for family, path, field, purpose, subject in cases:
+            with self.subTest(family=family):
+                report = self.cli('family-report', '--family', family)
+                self.assertEqual((report['status'], report['links'], report['related']), ('ok', [], []))
+                source, = [row for row in report['primary'] if row['path'] == path]
+                self.assertEqual(report['unresolved'], [dict(
+                    dependent=source['key'], target=unsafe, families=['loot_table'], resolution='unknown',
+                    necessity='required', certainty='uncertain', phase='implementation', purpose=purpose,
+                    evidence=dict(kind='source_reference', path=path, field=field, value=unsafe,
+                                  reason='Unsupported loot table path'),
+                    locator={key: source[key] for key in ('key', 'pack_uuid', 'path', 'source', 'entry', 'id')
+                             if key in source},
+                )])
+                declaration, = [row for row in report['facts'] if row['subject'] == subject]
+                self.assertEqual((declaration['value'], declaration['evidence'], declaration['locator']['source']),
+                                 (unsafe, 'source_declaration', 'logic/' + path))
+        inventory = self.cli('inspect', '--unified', '--details')
+        self.assertEqual((inventory['edges'], inventory['requirements']), ([], []))
 
     def test_unreadable_loot_and_truncated_facts_never_become_claims(self):
         self.definition('logic/blocks/block.json', 'block', 'craft:slab', components={

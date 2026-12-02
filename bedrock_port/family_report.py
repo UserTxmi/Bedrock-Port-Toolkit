@@ -101,7 +101,7 @@ def _requirements(inventory, nodes, shown, primary, graph):
         if 'id' in node:
             selected[node['kind'], node['id']].add(node['pack_uuid'])
     packs = {nodes[key]['pack_uuid'] for key in shown}
-    for row in inventory['requirements']:
+    for index, row in enumerate(inventory['requirements']):
         dependent = row.get('dependent')
         if dependent is None:
             if row['pack_uuid'] in packs:
@@ -112,7 +112,7 @@ def _requirements(inventory, nodes, shown, primary, graph):
         target = row['target']
         # A failed incoming reference is useful context, not permission to
         # attach its source. Exact candidate identity and visibility only.
-        visible = graph.closures[node['pack_uuid']]
+        visible = graph.requirement_scopes.get(index, graph.closures[node['pack_uuid']])
         if dependent in shown or (isinstance(target, str) and any(
                 not visible.isdisjoint(selected.get((kind, target), ())) for kind in row['families'])):
             yield dict(row, locator=_locator(node), purpose=_purpose(node, row['evidence']))
