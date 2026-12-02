@@ -40,12 +40,38 @@ _SUPPORTED_VERSIONS = ("1.12.0", "1.16.0", "1.21.0", "1.26.0")
 _ZERO = [0, 0, 0]
 
 
+class UnsupportedGeometry(ValueError):
+    """A geometry feature outside the supported subset, not a malformed value."""
+
+
+def standalone_geometry(document, entry):
+    """Normalize a singleton model and report any isolated GUI-only omission."""
+    model, = document["minecraft:geometry"]
+    limitations = []
+    if (document.get("format_version") == "1.26.0" and isinstance(model, dict)
+            and "item_display_transforms" in model):
+        path = "minecraft:geometry[0].item_display_transforms"
+        transforms = _object(model["item_display_transforms"], {"gui"}, path)
+        if "gui" not in transforms:
+            raise ValueError(f"{path}: expected a gui transform")
+        gui = _object(transforms["gui"], {"translation", "fit_to_frame"}, f"{path}.gui")
+        if "translation" in gui:
+            _vector(gui["translation"], f"{path}.gui.translation")
+        if "fit_to_frame" in gui and type(gui["fit_to_frame"]) is not bool:
+            raise ValueError(f"{path}.gui.fit_to_frame: expected a boolean")
+        document = {**document, "minecraft:geometry": [
+            {key: value for key, value in model.items() if key != "item_display_transforms"}]}
+        limitations.append({"entry": f"{entry}.item_display_transforms.gui",
+                            "reason": "GUI item display transforms are not translated"})
+    return parse_geometry(document, preserve_material_instances=True), limitations
+
+
 def _object(value, fields, path):
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected an object")
     for field in value:
         if field not in fields:
-            raise ValueError(f"{path}: unsupported field {field!r}")
+            raise UnsupportedGeometry(f"{path}: unsupported field {field!r}")
     return value
 
 
@@ -148,7 +174,7 @@ def _cube(value, bone_pivot, bone_mirror, atlas, path, *, preserve_material_inst
         raise ValueError(f"{path}.inflate: inflation collapses or inverts the cuboid")
     mirror = _mirror(cube.get("mirror", bone_mirror), f"{path}.mirror")
     if per_face and mirror:
-        raise ValueError(f"{path}.mirror: mirror is unsupported with per-face UV")
+        raise UnsupportedGeometry(f"{path}.mirror: mirror is unsupported with per-face UV")
     return {
         "origin": _difference([-x - dx, -y - dy, z], pivot), "size": size, **atlas_fields,
         "pivot": _difference(pivot, bone_pivot), "rotation": rotation, "inflate": inflate,
@@ -178,8 +204,10 @@ def _parent_first(bones, path):
 def parse_geometry(document: dict, *, preserve_material_instances: bool = False) -> dict[str, dict]:
     """Parse modern cuboids; only standalone export opts in to unresolved face labels."""
     _object(document, {"format_version", "minecraft:geometry"}, "geometry document")
-    if document.get("format_version") not in _SUPPORTED_VERSIONS:
-        raise ValueError(f"format_version: expected one of {_SUPPORTED_VERSIONS}")
+    version = document.get("format_version")
+    if version not in _SUPPORTED_VERSIONS:
+        error = UnsupportedGeometry if isinstance(version, str) else ValueError
+        raise error(f"format_version: expected one of {_SUPPORTED_VERSIONS}")
     geometries = _array(document.get("minecraft:geometry"), "minecraft:geometry")
     models = {}
     for i, entry in enumerate(geometries):

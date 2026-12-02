@@ -21,6 +21,14 @@ def models(*entries):
     return {"format_version": "1.12.0", "minecraft:geometry": list(entries)}
 
 
+def synthetic_plate():
+    return {"format_version": "1.26.0", "minecraft:geometry": [{
+        "description": {"identifier": "geometry.synthetic_plate", "texture_width": 32, "texture_height": 32},
+        "bones": [{"name": "plate", "pivot": [0, 0, 0], "cubes": [
+            {"origin": [-3, 1, -2], "size": [6, 2, 4], "uv": [0, 0]}]}],
+    }]}
+
+
 class ExportFixture(unittest.TestCase):
     def setUp(self):
         scratch = TemporaryDirectory()
@@ -72,6 +80,66 @@ class ExportFixture(unittest.TestCase):
 
 
 class EntityExportTests(ExportFixture):
+    def test_issue_19_exports_unchanged_geometry_and_reports_gui_omission(self):
+        path = "models/blocks/plate.json"
+        identifier = "geometry.synthetic_plate"
+        doc = self.resources[path] = synthetic_plate()
+        self.directory()
+        row = {"id": identifier, "entry": "minecraft:geometry[0]", "source": path,
+               "pack_uuid": _uuid(102), "source_sha256": sha256(_bytes(doc)).hexdigest(),
+               "output": f"{identifier}.json"}
+        expected = {"mode": "models_only", "status": "partial", "whole_addon": "not_converted",
+                    "parity": "not_verified", "selected": [row], "rejected": [],
+                    "requested": [identifier], "unmatched": []}
+        self.assertEqual(self.cli("export-models", "--id", identifier), expected)
+        control = self.snapshot(self.output)
+        self.assertEqual(set(control), {row["output"]})
+        cube, = json.loads(control[row["output"]])["data"]["bones"][0]["cubes"]
+        self.assertEqual(cube, {"origin": [-3, -3, -2], "size": [6, 2, 4], "uv": [0, 0],
+                                "pivot": [0, 0, 0], "rotation": [0, 0, 0], "inflate": 0, "mirror": False})
+
+        doc["minecraft:geometry"][0]["item_display_transforms"] = {
+            "gui": {"fit_to_frame": False, "translation": [0, 0.25, 0]}}
+        self.directory()
+        transformed = self.root / "transformed"
+        limits = [{"entry": "minecraft:geometry[0].item_display_transforms.gui",
+                   "reason": "GUI item display transforms are not translated"}]
+        expected["selected"] = [dict(row, source_sha256=sha256(_bytes(doc)).hexdigest(), limitations=limits)]
+        actual = self.cli("export-models", "--id", identifier, output=transformed)
+        self.assertEqual(actual, expected, f"#19 report: {actual}")
+        self.assertEqual(self.snapshot(transformed), control)
+        self.assertEqual(json.loads((transformed / row["output"]).read_bytes()), json.loads(control[row["output"]]))
+
+    def test_native_preview_still_rejects_item_display_transforms(self):
+        path = "models/blocks/plate.json"
+        doc = self.resources[path] = synthetic_plate()
+        doc["minecraft:geometry"][0]["item_display_transforms"] = {
+            "gui": {"fit_to_frame": False, "translation": [0, 0.25, 0]}}
+        self.directory()
+        self.cli("generate-entity", "--geometry", "geometry.synthetic_plate", "--texture", "textures/art/tile.png",
+                 error=f".:{path}: minecraft:geometry[0]: unsupported field 'item_display_transforms'")
+
+    def test_malformed_or_nonisolatable_item_display_transforms_are_rejected(self):
+        path = "models/blocks/plate.json"
+        doc = self.resources[path] = synthetic_plate()
+        for transforms, detail in (
+            ({"gui": {"translation": "invalid"}}, ".gui.translation: expected an array of length 3"),
+            ({"gui": {"fit_to_frame": 0}}, ".gui.fit_to_frame: expected a boolean"),
+            ({"gui": {}, "ground": {}}, ": unsupported field 'ground'"),
+        ):
+            with self.subTest(transforms=transforms):
+                doc["minecraft:geometry"][0]["item_display_transforms"] = transforms
+                self.directory()
+                self.assertEqual(self.cli("export-models", "--id", "geometry.synthetic_plate"), {
+                    "mode": "models_only", "status": "no_artifacts", "whole_addon": "not_converted",
+                    "parity": "not_verified", "selected": [], "requested": ["geometry.synthetic_plate"],
+                    "unmatched": [], "rejected": [
+                        {"id": "geometry.synthetic_plate", "entry": "minecraft:geometry[0]", "source": path,
+                         "pack_uuid": _uuid(102), "source_sha256": sha256(_bytes(doc)).hexdigest(),
+                         "reason": f"minecraft:geometry[0].item_display_transforms{detail}"}],
+                })
+                self.assertFalse(self.output.exists())
+
     def test_model_selection_keeps_rejections_and_provenance(self):
         path = "models/entity/mixed.geo.json"
         doc = models(geometry("geometry.good"), geometry("geometry.other"),
@@ -270,7 +338,7 @@ class EntityExportTests(ExportFixture):
             "export-models": ("new output directory", "model pixels", "--id", "16 MiB",
                               "1.12.0, 1.16.0, 1.21.0 and 1.26.0", "single-axis planes",
                               "box or explicit per-face UVs", "source-only material instance labels",
-                              "not resolved textures or Java material slots"),
+                              "not resolved textures or Java material slots", "GUI item display transforms are not translated"),
             "export-animations": ("Bedrock local", "--sample", "seconds", "32", "1.8.0, 1.10.0 or unversioned",
                                   "constant or linear keyframed tracks", "math.sin", "math.cos", "query.anim_time",
                                   "query.life_time", "entity age defaults to the same time clamped at zero",

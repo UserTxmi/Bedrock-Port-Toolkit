@@ -6,7 +6,7 @@ from math import isfinite
 import re
 
 from .animation import parse_animations, sample_pose
-from .geometry import parse_geometry
+from .geometry import UnsupportedGeometry, standalone_geometry
 from .partial_export import _new_output
 from .planner import _source
 from .reader import InputError, read_addon, read_definition_json, safe_path
@@ -31,7 +31,8 @@ def configure_export_commands(commands):
          "Supported 1.12.0, 1.16.0, 1.21.0 and 1.26.0 geometry: cuboids and single-axis planes with box or explicit "
          "per-face UVs; Java axes, model pixels and degrees. Per-face source-only material instance labels are "
          "preserved as source_material_instances, not resolved textures or Java material slots. Legacy geometry, "
-         "meshes, and mirrored per-face UVs are not exported."),
+         "meshes, and mirrored per-face UVs are not exported. GUI item display transforms are not translated; "
+         "the reported GUI-only omission does not alter normalized geometry."),
         ("export-animations", "animations/ and animation_controllers/",
          "Supported 1.8.0, 1.10.0 or unversioned clips have constant or linear keyframed tracks in Bedrock local "
          "axes, model pixels, degrees, scale multipliers and seconds. Transform components can be numbers or "
@@ -184,57 +185,89 @@ def _artifact(data, identifier, units, times, limit):
     return payload
 
 
-def export_entities(source, output, *, models, identifiers=(), samples=()):
-    """Create standalone artifacts; successful extraction is not client validation."""
+def _requested_ids(identifiers):
     if len(identifiers) > _MAX_CANDIDATES:
         raise InputError(f"at most {_MAX_CANDIDATES} --id values are allowed")
     for identifier in identifiers:
         if not _safe_id(identifier):
-            raise InputError(f"unsafe --id: {_short(identifier)!r}")
-    requested = set(identifiers)
-    times = _sample_times(samples)
+            value = _short(identifier) if isinstance(identifier, str) else identifier
+            raise InputError(f"unsafe --id: {value!r}")
+    return set(identifiers)
+
+
+def _output_root(source, output):
     root = _new_output(source, output)
     # Validate literal directory components as well as the shared policy's
     # overlap, reparse-point and ownership checks (notably on Windows).
     if len(root.parts) > 1:
         safe_path("/".join(root.parts[1:]))
+    return root
+
+
+def _prepare_visuals(source, *, models, requested, times=(), require_known_ids=False):
     candidates = []
     names = Counter()
     known = set()
+    unidentified = False
     for candidate in _candidates(read_addon(source), models=models):
         if len(candidates) == _MAX_CANDIDATES:
             raise InputError(f"entity export exceeds {_MAX_CANDIDATES} candidate entries")
         candidates.append(candidate)
         _, _, identifier, is_asset, _, _ = candidate
+        if is_asset and identifier is None:
+            unidentified = True
         if is_asset and _safe_id(identifier):
             names[identifier.casefold()] += 1
             known.add(identifier)
 
-    selected, rejected, files = [], [], {}
+    rows, files = [], {}
     remaining = _MAX_JSON_MIB * 1024 * 1024
     units = _MODEL_UNITS if models else _ANIMATION_UNITS
     for provenance, location, identifier, is_asset, singleton, reason in candidates:
         row = dict(provenance, entry=_short(location), id=_short(identifier))
+        status = "omitted" if reason and identifier is not None else "rejected"
+        limitations = []
         if is_asset and identifier is not None and not _safe_id(identifier):
-            reason = "unsafe export identifier"
+            reason, status = "unsafe export identifier", "rejected"
         elif is_asset and identifier is not None and names[identifier.casefold()] > 1:
-            reason = "conflicting export identifier"
+            reason, status = "conflicting export identifier", "omitted"
         if reason is None:
             try:
-                parsed = (parse_geometry(singleton, preserve_material_instances=True) if models else
-                          parse_animations(singleton, allow_time_expressions=True))
+                if models:
+                    parsed, limitations = standalone_geometry(singleton, location)
+                else:
+                    parsed = parse_animations(singleton, allow_time_expressions=True)
                 data = parsed[identifier]
+            except UnsupportedGeometry as exc:
+                reason, status = str(exc), "omitted"
             except ValueError as exc:
                 reason = str(exc)
         if reason is not None:
-            rejected.append(dict(row, reason=_short(reason)))
+            rows.append((status, dict(row, reason=_short(reason))))
         elif not requested or identifier in requested:
+            if require_known_ids and unidentified:
+                rows.append(("omitted", dict(row, reason="model ID uniqueness is unverified: "
+                                                         "resource declarations could not be read")))
+                continue
             filename = f"{identifier}.json"
             payload = _artifact(data, identifier, units, times, remaining)
             remaining -= len(payload)
             files[filename] = payload
-            selected.append(dict(row, output=filename))
+            selected = dict(row, output=filename)
+            if limitations:
+                selected["limitations"] = limitations
+            rows.append(("manual" if limitations else "preserved", selected))
+    return rows, files, requested - known
 
+
+def export_entities(source, output, *, models, identifiers=(), samples=()):
+    """Create standalone artifacts; successful extraction is not client validation."""
+    requested = _requested_ids(identifiers)
+    times = _sample_times(samples)
+    root = _output_root(source, output)
+    rows, files, unmatched = _prepare_visuals(source, models=models, requested=requested, times=times)
+    selected = [row for _, row in rows if "output" in row]
+    rejected = [row for _, row in rows if "reason" in row]
     if files:
         root.mkdir(parents=True, exist_ok=False)
         for filename, payload in sorted(files.items()):
@@ -242,4 +275,4 @@ def export_entities(source, output, *, models, identifiers=(), samples=()):
                 stream.write(payload)
     return {"mode": "models_only" if models else "animations_only", "status": "partial" if files else "no_artifacts",
             "whole_addon": "not_converted", "parity": "not_verified", "selected": selected, "rejected": rejected,
-            "requested": sorted(requested), "unmatched": sorted(requested - known)}
+            "requested": sorted(requested), "unmatched": sorted(unmatched)}
