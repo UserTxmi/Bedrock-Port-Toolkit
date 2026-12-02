@@ -128,12 +128,23 @@ public final class GeneratedMod implements ModInitializer {
     }
 
     private static void registerBlock(String namespace, String name, Function<ResourceKey<Block>, Block> factory) {
+        registerBlock(namespace, name, factory, 0);
+    }
+
+    private static void registerBlock(String namespace, String name, int placerStackSize) {
+        registerBlock(namespace, name, key -> new Block(BlockBehaviour.Properties.of().setId(key)), placerStackSize);
+    }
+
+    private static void registerBlock(String namespace, String name, Function<ResourceKey<Block>, Block> factory,
+                                      int placerStackSize) {
         var id = Identifier.fromNamespaceAndPath(namespace, name);
         var blockKey = ResourceKey.create(Registries.BLOCK, id);
         var block = factory.apply(blockKey);
         Registry.register(BuiltInRegistries.BLOCK, blockKey, block);
         var itemKey = ResourceKey.create(Registries.ITEM, id);
-        var item = new BlockItem(block, new Item.Properties().setId(itemKey).useBlockDescriptionPrefix());
+        var properties = new Item.Properties().setId(itemKey);
+        var item = new BlockItem(block, placerStackSize == 0
+                ? properties.useBlockDescriptionPrefix() : properties.stacksTo(placerStackSize));
         item.registerBlocks(Item.BY_BLOCK, item);
         Registry.register(BuiltInRegistries.ITEM, itemKey, item);
     }
@@ -299,14 +310,19 @@ def _project_files(entries, registry_paths):
         assets = f"assets/{namespace}"
         model = f"{namespace}:{kind}/{name}"
         block_plan = getattr(entry, "block_plan", None) if kind == "block" else None
+        placer_stack_size = getattr(entry, "placer_stack_size", None)
+        if placer_stack_size is not None and (type(placer_stack_size) is not int or not 1 <= placer_stack_size <= 64):
+            raise InputError(f"invalid block placer stack size: {entry.id}")
         if block_plan is None:
-            resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
+            if kind == "item" or placer_stack_size is None:
+                resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
             asset(f"{assets}/textures/{kind}/{name}.png", entry.texture_bytes)
         if kind == "item":
             equipment = equipment_payload(entry)
             item_model = None
             if equipment is None:
-                item_registrations.append(f'        registerItem("{namespace}", "{name}", {data["stack_size"]});')
+                if placer_stack_size is None:
+                    item_registrations.append(f'        registerItem("{namespace}", "{name}", {data["stack_size"]});')
             else:
                 item_registrations.append(render_equipment_registration(equipment))
                 item_model = render_equipment_item_model(equipment)
@@ -318,6 +334,8 @@ def _project_files(entries, registry_paths):
             base = None
             registration = f'        registerBlock("{namespace}", "{name}"'
             if block_plan is None:
+                if placer_stack_size is not None:
+                    registration += f", {placer_stack_size}"
                 resource(f"{assets}/blockstates/{name}.json", {"variants": {"": {"model": model}}})
                 resource(f"{assets}/models/block/{name}.json", {"parent": "minecraft:block/cube_all",
                     "textures": {"all": model}})

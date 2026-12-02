@@ -47,6 +47,7 @@ class Entry:
     world_feature: FeatureTranslation | None = None
     world_rule: FeatureRulePlan | None = None
     custom_biome: CustomBiomePlan | None = None
+    placer_stack_size: int | None = None  # Present on both entries of a validated pair.
 
     @property
     def compatibility(self) -> str:
@@ -234,6 +235,7 @@ def _definitions(pack):
                 if _identifier(id_):
                     definition.id = id_
             _require(definition.kind in expected, f"unsupported definition type: {key}")
+            definition.document, definition.body = document, body
             description = body.get("description") if isinstance(body, dict) else None
             definition.native_shape = definition.kind == "block" and (
                 (isinstance(body, dict) and "permutations" in body)
@@ -265,7 +267,6 @@ def _definitions(pack):
                     _require(isinstance(menu["is_hidden_in_commands"], bool),
                              "menu category is_hidden_in_commands must be a boolean")
                 definition.menu_category = menu
-            definition.document, definition.body = document, body
         except InputError as exc:
             definition.reason = str(exc)
         yield definition
@@ -401,7 +402,7 @@ def _language(raw):
     return values
 
 
-def _entity(definition, packs, resources):
+def _entity(definition, packs, resources, *, same_id_placer=False):
     kind, body = definition.kind, definition.body
     fields = {"description", "components"}
     if definition.native_shape:
@@ -415,10 +416,14 @@ def _entity(definition, packs, resources):
     equipment = block_plan = textures = None
     if kind == "item":
         _require(isinstance(components, dict), "components must be an object")
-        equipment = plan_equipment(body)
-        if equipment.status == "manual":
+        if same_id_placer:
+            _fields(components, {"minecraft:icon", "minecraft:max_stack_size", "minecraft:block_placer"}, "components")
+            equipment = None
+        else:
+            equipment = plan_equipment(body)
+        if equipment is not None and equipment.status == "manual":
             return definition.entry(reason="; ".join(equipment.reasons), manual=True)
-        if equipment.status == "not_applicable":
+        if equipment is not None and equipment.status == "not_applicable":
             equipment = None
             _fields(components, {"minecraft:icon", "minecraft:max_stack_size"}, "components")
         icon = components.get("minecraft:icon")
@@ -495,15 +500,21 @@ def _visible_item(entities, allowed, identifier):
     return None
 
 
-def _recipe(definition, custom_item):
+def _recipe(definition, custom_item, unsupported_placer):
     def crafting_item(identifier):
         return resolve_vanilla_item(identifier) or custom_item(identifier)
+
+    def unlock_item(identifier):
+        target = crafting_item(identifier)
+        if target is None and (reason := unsupported_placer(identifier)) is not None:
+            raise InputError(reason)
+        return target
 
     kind, body = definition.kind, definition.body
     advancement = None
     document = definition.document
     if kind != "recipe_furnace" and "unlock" in body:
-        advancement = recipe_unlock(definition.id, body["unlock"], crafting_item)
+        advancement = recipe_unlock(definition.id, body["unlock"], unlock_item)
         if kind == "recipe_shapeless":
             document = {**document, "minecraft:recipe_shapeless": {
                 key: value for key, value in body.items() if key != "unlock"
@@ -597,9 +608,76 @@ def _plan_structures(definitions, structures, entries, closures, issues, rotatio
         entries[index] = definition.entry(**plan_structure(definition.pack.files[definition.path], rotation, lookup_block))
 
 
-def _plan_entries(definitions, closures, issues, duplicate_ids, visible, resources, rotation):
+def _same_id_target(definition):
+    if (definition.kind != "item" or not definition.path.startswith("items/")
+            or not isinstance(definition.body, dict)):
+        return None
+    components = definition.body.get("components")
+    placer = components.get("minecraft:block_placer") if isinstance(components, dict) else None
+    if isinstance(placer, dict) and placer.get("block") == definition.id:
+        return placer
+    return None
+
+
+def _placer_reason(identifier, reason):
+    return f"unsupported same-ID block placer: {identifier}: {reason}"
+
+
+def _plan_placers(definitions, by_id, issues, visible, resources, entries, entities):
+    pairs, failed = {}, {}
+    for (recipe, identifier), indices in by_id.items():
+        if recipe:
+            continue
+        explicit = [index for index in indices if _same_id_target(definitions[index]) is not None]
+        if not explicit:
+            continue
+        item_index = explicit[0]
+        item = definitions[item_index]
+        item_packs = {definitions[index].pack.uuid for index in explicit}
+        if len(indices) == 1:
+            reason = item.reason or "no same-ID block declaration"
+            if not issues[item.pack.uuid]:
+                entries[item_index] = item.entry(reason=_placer_reason(identifier, reason))
+        elif len(indices) != 2 or len(explicit) != 1 or not any(definitions[i].kind == "block" for i in indices):
+            reason = "ambiguous declarations"
+        else:
+            block_index = next(index for index in indices if index != item_index)
+            block = definitions[block_index]
+            uuid = item.pack.uuid
+            if block.pack.uuid != uuid:
+                reason = "block and item must belong to the same behavior pack"
+            elif issues[uuid]:
+                reason = "; ".join(issues[uuid])
+            else:
+                linked = [pack for pack in visible[uuid] if pack.kind == "resources"]
+                try:
+                    _require(block.reason is None, block.reason)
+                    _require(item.reason is None, item.reason)
+                    _require(_same_id_target(item).keys() == {"block"}, "expected only a block target")
+                    _require(not block.native_shape, "only stateless full blocks are supported")
+                    block_entry = _entity(block, linked, resources)
+                    item_entry = _entity(item, linked, resources, same_id_placer=True)
+                except InputError as exc:
+                    reason = str(exc)
+                    failure = _placer_reason(identifier, reason)
+                    entries[block_index] = block.entry(reason=failure)
+                    entries[item_index] = item.entry(reason=failure)
+                else:
+                    stack = item_entry.data["stack_size"]
+                    entries[block_index] = replace(block_entry, placer_stack_size=stack)
+                    entries[item_index] = entities[identifier] = replace(item_entry, placer_stack_size=stack)
+                    pairs[identifier] = block_index, item_index
+                    continue
+        failed[identifier] = item_packs, _placer_reason(identifier, reason)
+    return pairs, failed
+
+
+def _plan_entries(definitions, closures, issues, by_id, visible, resources, rotation):
     entries, entities, recipes, structures, world = {}, {}, [], [], []
+    pairs, failed_placers = _plan_placers(definitions, by_id, issues, visible, resources, entries, entities)
     for index, definition in enumerate(definitions):
+        if index in entries:
+            continue
         if definition.is_world:
             world.append(index)
             continue
@@ -611,7 +689,7 @@ def _plan_entries(definitions, closures, issues, duplicate_ids, visible, resourc
         try:
             _require(definition.reason is None, definition.reason)
             _require(not issues[pack_uuid], "; ".join(issues[pack_uuid]))
-            _require(duplicate_ids[recipe, definition.id] == 1, f"duplicate identifier: {definition.id}")
+            _require(len(by_id.get((recipe, definition.id), ())) == 1, f"duplicate identifier: {definition.id}")
             if recipe:
                 recipes.append(index)
                 continue
@@ -624,13 +702,25 @@ def _plan_entries(definitions, closures, issues, duplicate_ids, visible, resourc
         entries[index] = entry
 
     tables = _resolve_loot(definitions, entries, entities, visible, resources)
+    for identifier, (block_index, item_index) in pairs.items():
+        block = entries[block_index]
+        if block.reason is not None:
+            reason = _placer_reason(identifier, block.reason)
+            entries[block_index] = definitions[block_index].entry(reason=reason)
+            entries[item_index] = definitions[item_index].entry(reason=reason)
+            failed_placers[identifier] = {block.pack_uuid}, reason
     _plan_structures(definitions, structures, entries, closures, issues, rotation)
     plan_world(definitions, world, entries, closures, issues)
     for index in recipes:
         definition = definitions[index]
         allowed = closures[definition.pack.uuid]
+
+        def unsupported_placer(identifier):
+            packs, reason = failed_placers.get(identifier, ((), None))
+            return reason if allowed.intersection(packs) else None
+
         try:
-            entry = _recipe(definition, lambda id_: _visible_item(entities, allowed, id_))
+            entry = _recipe(definition, lambda id_: _visible_item(entities, allowed, id_), unsupported_placer)
         except InputError as exc:
             entry = definition.entry(reason=str(exc))
         entries[index] = entry
@@ -648,11 +738,14 @@ def plan_packs(packs: tuple[Pack, ...], *, rotation: int = 0) -> Plan:
     """Plan the already validated snapshot returned by read_addon."""
     closures, issues = _dependencies(packs)
     definitions = [definition for pack in packs for definition in _definitions(pack)]
-    duplicate_ids = Counter((d.kind.startswith("recipe_"), d.id) for d in definitions
-                            if d.id is not None and d.pack.kind == "data" and not d.is_structure and not d.is_world)
+    by_id = defaultdict(list)
+    for index, definition in enumerate(definitions):
+        if (definition.id is not None and definition.pack.kind == "data"
+                and not definition.is_structure and not definition.is_world):
+            by_id[definition.kind.startswith("recipe_"), definition.id].append(index)
     visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
     resources = _Resources()
-    entries, tables = _plan_entries(definitions, closures, issues, duplicate_ids, visible, resources, rotation)
+    entries, tables = _plan_entries(definitions, closures, issues, by_id, visible, resources, rotation)
     inventory = tuple(entries[index] for index, definition in enumerate(definitions)
                       if (definition.pack.uuid, definition.path) not in tables)
     blockers = eligibility.script_blockers(packs, visible)
@@ -663,7 +756,7 @@ def plan_packs(packs: tuple[Pack, ...], *, rotation: int = 0) -> Plan:
     if affected:
         # Recheck the same graph once, sharing parsed inputs and keeping conditional payloads out of Plan.planned.
         static_issues = eligibility.declarative_issues(issues, blockers)
-        static_entries, _ = _plan_entries(definitions, closures, static_issues, duplicate_ids, visible, resources,
+        static_entries, _ = _plan_entries(definitions, closures, static_issues, by_id, visible, resources,
                                            rotation)
         diagnoses = {(entry.pack_uuid, entry.source): eligibility.individual_report(static_entries[index])
                      for index, entry in affected.items()}

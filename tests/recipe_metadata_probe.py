@@ -16,9 +16,10 @@ _NAMESPACE = "recipe_metadata_probe"
 _FOREIGN = "recipe_metadata_foreign"
 _SHAPED = ("single", "alternatives", "control")
 _ORACLE = ("unrelated", "custom_alternative_only", "vanilla_alternative_only", "group_and_result")
+_PLACER_ORACLE = ("placer_unlock", "placer_unrelated", "placer_placement", "placer_registry_identity")
 
 
-def build(output):
+def build(output, *, placer=False):
     output.mkdir(parents=True)
     bp, rp = _pack(_NAMESPACE, "Recipe Metadata Probe", 870, extra=False)
     other, _ = _pack(_FOREIGN, "Unrelated Recipe Metadata Probe", 874, extra=False)
@@ -32,7 +33,20 @@ def build(output):
         }}
 
     item = bp["items/minerals/chip.json"]["minecraft:item"]["components"]
+    block = bp["blocks/tile.json"]
     bp = {"manifest.json": bp["manifest.json"]}
+    if placer:
+        identifier = f"{_NAMESPACE}:placer"
+        block["minecraft:block"]["description"]["identifier"] = identifier
+        bp["blocks/placer.json"] = block
+        bp["items/placer.json"] = {"format_version": "1.21.0", "minecraft:item": {
+            "description": {"identifier": identifier}, "components": {
+                "minecraft:icon": "chip_icon", "minecraft:max_stack_size": 16,
+                "minecraft:block_placer": {"block": identifier},
+            },
+        }}
+        recipe(bp, _NAMESPACE, "shapeless", "placer_unlock", ingredients=[{"item": "minecraft:black_dye"}],
+               result={"item": "minecraft:red_dye"}, unlock=[{"item": identifier}])
     for name in ("input", "output"):
         bp[f"items/{name}.json"] = {"format_version": "1.21.0", "minecraft:item": {
             "description": {"identifier": f"{_NAMESPACE}:{name}"}, "components": item,
@@ -54,7 +68,10 @@ def build(output):
                result={"item": "minecraft:red_dye", "count": count},
                **({} if name == "ungrouped" else {"group": "probe"}))
 
-    rp = {path: rp[path] for path in ("manifest.json", "textures/item_texture.json", "textures/art/chip.png")}
+    resources = ["manifest.json", "textures/item_texture.json", "textures/art/chip.png"]
+    if placer:
+        resources.extend(("textures/terrain_texture.json", "textures/art/tile.png"))
+    rp = {path: rp[path] for path in resources}
     for folder, files in (("logic", bp), ("art", rp), ("unrelated", other)):
         for relative, value in files.items():
             path = output / folder / relative
@@ -62,7 +79,7 @@ def build(output):
             path.write_bytes(_bytes(value))
 
 
-def prepare(project, overlay):
+def prepare(project, overlay, *, placer=False):
     project, overlay = project.resolve(), overlay.resolve()
     if project.is_relative_to(overlay) or overlay.is_relative_to(project):
         raise ValueError("oracle overlay must be outside the converted project")
@@ -71,13 +88,16 @@ def prepare(project, overlay):
     metadata = overlay / "resources/fabric.mod.json"
     payload = json.loads(metadata.read_bytes())
     payload["entrypoints"]["main"].append("bedrockport.oracle.RecipeMetadataOracle")
-    metadata.write_bytes(_bytes(payload))
     shutil.copytree(_ASSETS / "java", overlay / "java", dirs_exist_ok=True)
+    if placer:
+        payload["entrypoints"]["main"].append("bedrockport.oracle.PlacerOracle")
+        shutil.copytree(_ASSETS / "placer_java", overlay / "java", dirs_exist_ok=True)
+    metadata.write_bytes(_bytes(payload))
     instances = overlay / "resources/data" / _MOD / "test_instance"
     template = json.loads((instances / f"recipe_shaped/{_NAMESPACE}/control.json").read_bytes())
     folder = instances / "recipe_metadata_oracle"
     folder.mkdir()
-    for name in _ORACLE:
+    for name in _ORACLE + (_PLACER_ORACLE if placer else ()):
         (folder / f"{name}.json").write_bytes(_bytes(dict(template, function=f"{_MOD}:{folder.name}/{name}")))
     (overlay / "overlay.gradle").write_text(f"""gradle.projectsEvaluated {{
     def project = gradle.rootProject
@@ -88,7 +108,7 @@ def prepare(project, overlay):
 """, encoding="utf-8")
 
 
-def check(project):
+def check(project, *, placer=False):
     report = ET.parse(project / "build/test-results/gameTest/results.xml").getroot()
     cases = report.findall("testcase") + report.findall("testsuite/testcase")
     expected = {
@@ -98,6 +118,10 @@ def check(project):
         *(f"{_MOD}:item/{_NAMESPACE}/{name}" for name in ("input", "output")),
         f"{_MOD}:recipe_shapeless/{_FOREIGN}/grouped",
     }
+    if placer:
+        expected.update(f"{_MOD}:recipe_metadata_oracle/{name}" for name in _PLACER_ORACLE)
+        expected.update((f"{_MOD}:item/{_NAMESPACE}/placer", f"{_MOD}:block/{_NAMESPACE}/placer",
+                         f"{_MOD}:recipe_shapeless/{_NAMESPACE}/placer_unlock"))
     if len(cases) != len(expected) or {case.get("name") for case in cases} != expected:
         raise ValueError(f"expected exactly these named GameTests: {', '.join(sorted(expected))}")
     for case in cases:
@@ -105,17 +129,20 @@ def check(project):
             raise ValueError(f"GameTest did not pass: {case.get('name')}")
     verify_jar(project)
     expected_advancements = {f"data/{_NAMESPACE}/advancement/recipes/{name}.json" for name in ("single", "alternatives")}
+    if placer:
+        expected_advancements.add(f"data/{_NAMESPACE}/advancement/recipes/placer_unlock.json")
     with ZipFile(project / "build/libs/bedrock-port-generated-1.0.0.jar") as jar:
         names = jar.namelist()
         advancements = [name for name in names if "/advancement/" in name and name.endswith(".json")]
         if len(advancements) != len(expected_advancements) or set(advancements) != expected_advancements:
-            raise ValueError("production JAR must contain exactly the two recipe advancements")
+            count = "three" if placer else "two"
+            raise ValueError(f"production JAR must contain exactly the {count} recipe advancements")
         if any(name.startswith("bedrockport/oracle/") for name in names):
             raise ValueError("production JAR contains the independent GameTest oracle")
     print(f"Verified {len(cases)} named GameTests and production JAR.")
 
 
-def main():
+def main(*, placer=False):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build", help="create a fresh Bedrock fixture").add_argument("output", type=Path)
@@ -125,11 +152,11 @@ def main():
     commands.add_parser("check", help="verify GameTest results and production JAR").add_argument("project", type=Path)
     args = parser.parse_args()
     if args.command == "build":
-        build(args.output)
+        build(args.output, placer=placer)
     elif args.command == "prepare":
-        prepare(args.project, args.overlay)
+        prepare(args.project, args.overlay, placer=placer)
     else:
-        check(args.project)
+        check(args.project, placer=placer)
 
 
 if __name__ == "__main__":
