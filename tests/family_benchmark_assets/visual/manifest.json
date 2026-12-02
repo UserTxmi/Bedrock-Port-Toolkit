@@ -1,0 +1,5 @@
+{
+  "format_version": 2,
+  "header": {"name": "Benchmark Display Plate", "description": "Original block-model fixture", "uuid": "00000000-0000-4000-8000-000000000882", "version": [1, 0, 0], "min_engine_version": [1, 21, 0]},
+  "modules": [{"type": "resources", "uuid": "00000000-0000-4000-8000-000000000883", "version": [1, 0, 0]}]
+}
