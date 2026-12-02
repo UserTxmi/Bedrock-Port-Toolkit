@@ -130,6 +130,18 @@ def translate_palette_entry(name: str, states: Mapping[str, object], *, rotation
     return PaletteTranslation("custom_pillar", reason=f"{name}: expected only {key}=east/west/up/down/north/south")
 
 
+def translate_ender_chest(states: Mapping[str, object], rotation: int) -> PaletteTranslation:
+    """Translate a dry ender chest backed by a validated position record."""
+    name, family = "minecraft:ender_chest", "vanilla_ender_chest"
+    key = "minecraft:cardinal_direction"
+    facing = states.get(key)
+    if states.keys() == {key} and facing in _CARDINAL:
+        return PaletteTranslation(family, JavaBlockState(name, {
+            "facing": _rotate_facing(facing, _quarter_turns(rotation)), "waterlogged": "false",
+        }))
+    return PaletteTranslation(family, reason=f"{name}: expected only {key}=north/east/south/west")
+
+
 def _dimensions(size: Sequence[int]) -> tuple[int, int, int]:
     if (not isinstance(size, Sequence) or len(size) != 3
             or not all(type(n) is int and n > 0 for n in size)):

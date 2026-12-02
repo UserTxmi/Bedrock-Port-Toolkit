@@ -598,9 +598,13 @@ empty secondary layer. It preserves explicit air and omitted cells. Palette
 rules cover selected vanilla blocks (such as stone, bone blocks, and carved
 pumpkins), top and bottom polished tuff slabs without waterlogging, and
 pack-visible converted custom cubes and pillars. Normal conversion accepts
-position records only for closed barrels and unnamed enchanting tables with
-supported Bedrock fields. Their NBT stays attached to the same block as it
-rotates. In v0.7.5, closed barrels also preserve supported plain item stacks
+position records only for closed barrels, unnamed enchanting tables, and dry
+ender chests with supported Bedrock fields. Their NBT stays attached to the
+same block as it rotates. Ender chests require a matching position record
+with an empty `Items` list and an exact cardinal facing; player inventories
+are not part of the template. Ordinary chests remain unsupported: a Bedrock
+single chest can be pushed by a piston, but its vanilla Java counterpart
+cannot. Closed barrels preserve supported plain item stacks
 with `Damage: 0`, `WasPickedUp: 0`, distinct slots 0–26, and counts within the
 mapped Java stack limit. Mappings include the existing verified vanilla item
 subset plus cooked chicken, cookies, emeralds, legacy `cooked_fish` →
@@ -617,8 +621,9 @@ Minecraft loads and places eligible templates (at most 16 blocks per axis).
 The independent Structure Lab oracle also checks specific coordinates, block
 states, and air versus omitted cells. The independent
 [Position Lab probe](tests/structure_position_probe_assets/README.md) checks
-loaded NBT and placed block entities (including five exact barrel stacks),
-dry slab halves, and air/omission controls at 0° and 90°. It also checks the
+loaded NBT and placed block entities (including five exact barrel stacks and
+a dry ender chest’s facing and piston immobility), dry slab halves, and
+air/omission controls at 0° and 90°. It also checks the
 whole-block predicates in
 configured single-block features, not template intersection at runtime.
 Neither structure oracle establishes fidelity for arbitrary templates or

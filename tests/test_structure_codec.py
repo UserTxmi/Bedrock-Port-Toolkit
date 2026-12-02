@@ -288,6 +288,99 @@ class StructurePositionCliTests(unittest.TestCase):
                 self.assertEqual(entry["data"].get("block_position_data"), "malformed" if malformed else None)
                 self.assertEqual(list(output.rglob("*.nbt")), [])
 
+    def ender_chest_template(self, *records, states=None, second=False):
+        if states is None:
+            states = _field(8, "minecraft:cardinal_direction", _le_string("west"))
+        return _fixture(size=(2, 1, 3), primary=_int_list(-1, 0, -1, -1, 0 if second else -1, -1),
+                        secondary=_int_list(*([-1] * 6)), palette=_list(10, 1, _state("minecraft:ender_chest", states)),
+                        positions=b"".join(records) + b"\0")
+
+    def test_rotates_empty_ender_chest_with_its_facing(self):
+        raw = self.ender_chest_template(_position_record("1", "EnderChest", (-40, 72, 151)))
+        for angle, size, facing, pos in (
+            (0, [2, 1, 3], "west", [0, 0, 1]), (90, [3, 1, 2], "north", [1, 0, 0]),
+            (180, [2, 1, 3], "east", [1, 0, 1]), (270, [3, 1, 2], "south", [1, 0, 1]),
+        ):
+            with self.subTest(angle=angle):
+                output = self.root / f"ender-{angle}"
+                report = self.cli("convert", output, raw, angle)
+                self.assertEqual(report["counts"], {"planned": 1, "emitted": 1, "unsupported": 0})
+                path, = (output / "src/generated/main/resources").rglob("*.nbt")
+                self.assertEqual(_read_java(path.read_bytes()), {
+                    "DataVersion": 5023, "size": size, "entities": [],
+                    "palette": [{"id": "minecraft:ender_chest", "properties": {
+                        "facing": facing, "waterlogged": "false",
+                    }}],
+                    "blocks": [{"pos": pos, "state": 0, "nbt": {"id": "minecraft:ender_chest"}}],
+                })
+
+    def test_ender_chest_does_not_drop_inventory_or_unexplained_fields(self):
+        label = "block_position_data[1]: "
+        no_rule = "block_palette[0]: minecraft:ender_chest: no verified vanilla block rule"
+        record = _position_record("1", "EnderChest", (-40, 72, 151))
+        for index, (raw, reason) in enumerate((
+            (self.ender_chest_template(_position_record("1", "EnderChest", (-40, 72, 151),
+                                                      items=_list(10, 1, _stack()))),
+             label + "expected an empty TAG_Compound Items list"),
+            (self.ender_chest_template(_position_record("1", "EnderChest", (-40, 72, 151),
+                                                      extra=_field(3, "opaque", _le_int(0)))),
+             label + "unsupported EnderChest fields"),
+            (self.ender_chest_template(_position_record("1", "EnderChest", (-40, 72, 151), movable=b"\0")),
+             label + "expected isMovable=1"),
+            (self.ender_chest_template(), no_rule),
+            (self.ender_chest_template(record, second=True), no_rule),
+            (self.ender_chest_template(record, states=_field(3, "minecraft:cardinal_direction", _le_int(2))),
+             "block_palette[0]: minecraft:ender_chest: expected only minecraft:cardinal_direction=north/east/south/west"),
+        )):
+            with self.subTest(reason=reason):
+                output = self.root / f"refused-ender-{index}"
+                report = self.cli("convert", output, raw)
+                self.assertEqual(report["counts"], {"planned": 0, "emitted": 0, "unsupported": 1})
+                self.assertEqual(report["emitted"], [])
+                entry, = report["inventory"]["entries"]
+                self.assertEqual(entry["reason"], reason)
+                self.assertNotIn("block_position_data", entry["data"])
+                self.assertEqual(list(output.rglob("*.nbt")), [])
+
+    def test_ender_chest_malformed_coordinates_leave_refresh_unchanged(self):
+        output = self.root / "ender-refresh"
+        raw = self.ender_chest_template(_position_record("1", "EnderChest", (-40, 72, 151)))
+        self.assertEqual(self.cli("convert", output, raw)["counts"], {"planned": 1, "emitted": 1, "unsupported": 0})
+
+        def snapshot():
+            return {path.relative_to(output): (path.read_bytes(), path.stat().st_mtime_ns) if path.is_file() else None
+                    for path in output.rglob("*")}
+
+        before = snapshot()
+        bad = self.ender_chest_template(_position_record("1", "EnderChest", (0, 0, 1)))
+        self.template.write_bytes(bad)
+        result = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", "convert", str(self.source), str(output)],
+                                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (
+            1, "", "error: malformed block position data in structures/lab/test.mcstructure: "
+            "block_position_data[1]: block entity coordinates do not match its cell; output was not changed\n"))
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(self.template.read_bytes(), bad)
+
+    def test_chest_inventory_is_not_emitted_without_movable_equivalence(self):
+        # Bedrock pistons can push the observed single chest; Java pistons cannot.
+        chest = _state("minecraft:chest", _field(8, "minecraft:cardinal_direction", _le_string("north")))
+        self.palette = _list(10, 3, _state("minecraft:air") + chest + _state("minecraft:enchanting_table"))
+        for name, extra in (("single", b""), ("paired", _field(1, "pairlead", b"\1")
+                                                    + _field(3, "pairx", _le_int(-39))
+                                                    + _field(3, "pairz", _le_int(151)))):
+            with self.subTest(name=name):
+                raw = self.template_bytes(_position_record("1", "Chest", (-40, 72, 151), extra=extra,
+                                                           items=_list(10, 1, _stack("minecraft:emerald"))))
+                output = self.root / name
+                report = self.cli("convert", output, raw)
+                self.assertEqual(report["counts"], {"planned": 0, "emitted": 0, "unsupported": 1})
+                self.assertEqual(report["emitted"], [])
+                entry, = report["inventory"]["entries"]
+                self.assertEqual(entry["reason"], "block_position_data[1]: unsupported block entity type")
+                self.assertNotIn("block_position_data", entry["data"])
+                self.assertEqual(list(output.rglob("*.nbt")), [])
+
     def test_standalone_export_still_excludes_position_data(self):
         self.document["modules"].append({"type": "script", "language": "javascript", "entry": "scripts/main.js",
                                          "uuid": _uuid(174), "version": [1, 0, 0]})
@@ -302,6 +395,11 @@ class StructurePositionCliTests(unittest.TestCase):
         filled_report = self.cli("export-structures", output, self.barrel_inventory(_stack()))
         filled, = filled_report["rejected"]
         self.assertEqual((filled_report["status"], filled_report["selected"], filled["reason"], output.exists()),
+                         ("no_artifacts", [], "block position data is not supported", False))
+        ender_report = self.cli("export-structures", output, self.ender_chest_template(
+            _position_record("1", "EnderChest", (-40, 72, 151))))
+        ender, = ender_report["rejected"]
+        self.assertEqual((ender_report["status"], ender_report["selected"], ender["reason"], output.exists()),
                          ("no_artifacts", [], "block position data is not supported", False))
 
 

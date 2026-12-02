@@ -16,6 +16,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.EnchantingTableBlockEntity;
+import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -41,15 +43,16 @@ public final class StructurePositionOracle implements ModInitializer {
         var settings = new StructurePlaceSettings();
         boolean turned = @ROTATION@ == 90;
         // Authored positions for the unrotated and clockwise 90-degree fixture.
-        test.assertValueEqual(template.getSize().getX(), turned ? 3 : 2, "Width");
+        test.assertValueEqual(template.getSize().getX(), 3, "Width");
         test.assertValueEqual(template.getSize().getY(), 1, "Height");
-        test.assertValueEqual(template.getSize().getZ(), turned ? 2 : 3, "Depth");
+        test.assertValueEqual(template.getSize().getZ(), 3, "Depth");
         var barrel = turned ? new BlockPos(2, 0, 0) : BlockPos.ZERO;
         var table = turned ? new BlockPos(0, 0, 1) : new BlockPos(1, 0, 2);
         var bottom = turned ? BlockPos.ZERO : new BlockPos(0, 0, 2);
         var top = turned ? new BlockPos(2, 0, 1) : new BlockPos(1, 0, 0);
         var air = new BlockPos(1, 0, 1);
         var omitted = turned ? new BlockPos(1, 0, 0) : new BlockPos(0, 0, 1);
+        var ender = turned ? new BlockPos(1, 0, 2) : new BlockPos(2, 0, 1);
 
         var barrels = template.filterBlocks(origin, settings, Blocks.BARREL);
         var tables = template.filterBlocks(origin, settings, Blocks.ENCHANTING_TABLE);
@@ -61,6 +64,12 @@ public final class StructurePositionOracle implements ModInitializer {
                 && barrelNBT.getList("Items").filter(items -> items.size() == 5).isPresent(), "Loaded barrel NBT");
         test.assertTrue(tableNBT != null && tableNBT.getStringOr("id", "").equals("minecraft:enchanting_table"),
                 "Loaded enchanting table NBT");
+
+        var enderChests = template.filterBlocks(origin, settings, Blocks.ENDER_CHEST);
+        test.assertValueEqual(enderChests.size(), 1, "Template ender chest count");
+        var enderNBT = enderChests.getFirst().nbt();
+        test.assertTrue(enderNBT != null && enderNBT.getStringOr("id", "").equals("minecraft:ender_chest")
+                && enderNBT.getList("Items").isEmpty(), "Loaded ender chest NBT has no block inventory");
 
         test.setBlock(air, Blocks.GOLD_BLOCK);
         test.setBlock(omitted, Blocks.GOLD_BLOCK);
@@ -93,6 +102,15 @@ public final class StructurePositionOracle implements ModInitializer {
         test.assertValueEqual(barrelState.getValue(BlockStateProperties.FACING), turned ? Direction.EAST : Direction.NORTH,
                 "Barrel facing");
         test.assertTrue(!barrelState.getValue(BlockStateProperties.OPEN), "Barrel must be closed");
+        test.assertBlockPresent(Blocks.ENDER_CHEST, ender);
+        var enderPos = test.absolutePos(ender);
+        test.assertTrue(level.getBlockEntity(enderPos) instanceof EnderChestBlockEntity, "Missing placed ender chest entity");
+        var enderState = level.getBlockState(enderPos);
+        test.assertValueEqual(enderState.getValue(BlockStateProperties.HORIZONTAL_FACING),
+                turned ? Direction.NORTH : Direction.WEST, "Ender chest facing");
+        test.assertTrue(!enderState.getValue(BlockStateProperties.WATERLOGGED), "Ender chest must be dry");
+        test.assertTrue(!PistonBaseBlock.isPushable(enderState, level, enderPos, Direction.EAST, false, Direction.EAST),
+                "Ender chest must not be piston-pushable");
         slab(test, bottom, SlabType.BOTTOM);
         slab(test, top, SlabType.TOP);
         test.succeed();

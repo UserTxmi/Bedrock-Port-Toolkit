@@ -203,7 +203,8 @@ def _block_state(entry, index):
     return BedrockState(name, states, version)
 
 
-_BLOCK_ENTITY_IDS = {"Barrel": "minecraft:barrel", "EnchantTable": "minecraft:enchanting_table"}
+_BLOCK_ENTITY_IDS = {"Barrel": "minecraft:barrel", "EnchantTable": "minecraft:enchanting_table",
+                     "EnderChest": "minecraft:ender_chest"}
 
 
 def _local_position(offset, height, depth):

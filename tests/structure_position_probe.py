@@ -18,14 +18,17 @@ _CASES = {f"{_MOD}:structure/position_lab/layout/-place", f"{_MOD}:position_orac
           f"{_MOD}:position_oracle/predicates"}
 
 
-def build(output):
+def build(output, *, ender_chest=False):
     bp, _ = _pack("position_lab", "Position Lab", 900, extra=False)
     del bp["manifest.json"]["dependencies"]
     palette = [("minecraft:barrel", {"facing_direction": 2, "open_bit": False}),
                ("minecraft:enchanting_table", {}), ("minecraft:air", {}),
                *(("minecraft:polished_tuff_slab", {"minecraft:vertical_half": half}) for half in ("bottom", "top"))]
-    layout = encode_structure((2, 1, 3), palette,
-                              {(0, 0, 0): 0, (1, 0, 2): 1, (1, 0, 1): 2, (0, 0, 2): 3, (1, 0, 0): 4})
+    cells = {(0, 0, 0): 0, (1, 0, 2): 1, (1, 0, 1): 2, (0, 0, 2): 3, (1, 0, 0): 4}
+    if ender_chest:
+        cells[2, 0, 1] = len(palette)
+        palette.append(("minecraft:ender_chest", {"minecraft:cardinal_direction": "west"}))
+    layout = encode_structure((3 if ender_chest else 2, 1, 3), palette, cells)
 
     def stack(name, slot, count):
         return _compound(_state("Name", f"minecraft:{name}"), ("Slot", _BYTE, bytes([slot])),
@@ -46,8 +49,10 @@ def build(output):
                      _list(_INT, map(_int, (12, 60, -4))), layout)
     items = (stack("cookie", 26, 64), stack("cooked_fish", 0, 3), stack("muttoncooked", 8, 2),
              stack("emerald", 11, 9), stack("cooked_chicken", 5, 7))
-    layout = replace("block_position_data", _COMPOUND, _compound(),
-                     _compound(record(0, "Barrel", 12, -4, items), record(5, "EnchantTable", 13, -2)), layout)
+    records = [record(0, "Barrel", 12, -4, items), record(5, "EnchantTable", 13, -2)]
+    if ender_chest:
+        records.append(record(7, "EnderChest", 14, -3))
+    layout = replace("block_position_data", _COMPOUND, _compound(), _compound(*records), layout)
     files = {"manifest.json": bp["manifest.json"], "structures/position_lab/layout.mcstructure": layout}
     for name in ("grass", "deadbush", "diamond_block"):
         files[f"features/{name}.json"] = {"format_version": "1.21.60", "minecraft:single_block_feature": {
@@ -126,7 +131,7 @@ def main():
     commands.add_parser("check").add_argument("project", type=Path)
     args = parser.parse_args()
     if args.command == "build":
-        build(args.output)
+        build(args.output, ender_chest=True)
     elif args.command == "prepare":
         prepare(args.project, args.destination, args.rotation)
     else:

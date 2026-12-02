@@ -3,7 +3,8 @@ import re
 
 from .reader import InputError, safe_path
 from .structure_codec import JavaState, MalformedPositionData, StructureError, decode_mcstructure, encode_java_structure
-from .structure_states import CustomBlockDependency, rotate_position, rotate_size, translate_palette_entry
+from .structure_states import (CustomBlockDependency, rotate_position, rotate_size, translate_ender_chest,
+                               translate_palette_entry)
 
 
 _SEGMENT = re.compile(r"[a-z0-9_][a-z0-9_.-]*")
@@ -57,6 +58,13 @@ def plan_structure(raw, rotation, lookup_block, *, allow_block_entities=True):
             return {"data": data, "manual": True,
                     "reason": "Structure has no placed blocks (all cells are omitted); "
                               "add a block or handle the no-op manually"}
+        # Require a proven record for every ender chest using a palette index.
+        # The ordinary palette resolver also serves world features; keep this rule local.
+        ender_chests = {pos for pos, entity in source.block_entities if entity.id == "minecraft:ender_chest"}
+        ender_indices = set()
+        if ender_chests:
+            ender_indices = ({index for pos, index in source.cells if pos in ender_chests}
+                             - {index for pos, index in source.cells if pos not in ender_chests})
         palette, indices, remap = [], {}, []
         dependencies, failures = {}, []
         unsupported = False
@@ -75,8 +83,9 @@ def plan_structure(raw, rotation, lookup_block, *, allow_block_entities=True):
                         custom = CustomBlockDependency(target.id, family)
                 dependencies[block.name] = dependency, custom, dependency.get("reason")
             dependency, custom, unavailable = dependencies[block.name]
-            translated = translate_palette_entry(block.name, block.states, rotation=rotation,
-                                                 resolve_custom=lambda _: custom)
+            translated = (translate_ender_chest(block.states, rotation) if index in ender_indices else
+                          translate_palette_entry(block.name, block.states, rotation=rotation,
+                                                  resolve_custom=lambda _: custom))
             if translated.state is None:
                 reason = unavailable or translated.reason
                 if dependency["status"] == "automatic":
