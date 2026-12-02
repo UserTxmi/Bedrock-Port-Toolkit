@@ -171,11 +171,68 @@ class DefinitionCommentsTests(unittest.TestCase):
                         self.assertEqual((report["status"], clip["id"], [file.name for file in output.iterdir()]),
                                          ("partial", identifier, [f"{identifier}.json"]))
 
+    def test_rp_render_controller_comments_match_plain_inspection_and_behavior_export(self):
+        path = "render_controllers/probe.json"
+        self.behavior["entities/probe.json"] = {"format_version": "1.21.0", "minecraft:entity": {
+            "description": {"identifier": "test:probe"},
+            "components": {"minecraft:health": {"value": 12, "max": 16}},
+        }}
+        definition = {"format_version": "1.8.0", "render_controllers": {
+            "controller.render.probe": {"geometry": "Geometry.default", "part_visibility": [{_BONE: True}]},
+        }}
+        plain = _bytes(definition)
+        self.resources[path] = plain
+        self.write_pack()
+        expected_inventory = self.report("inspect")
+        baseline_dir = self.root / "plain"
+        expected_export = self.report("export-behaviors", baseline_dir)
+        selected, = expected_export["selected"]
+        self.assertEqual((selected["id"], selected["blockers"], expected_export["rejected"]), ("test:probe", [], []))
+        profile = selected["outputs"]["physics"]
+        self.assertEqual([p.relative_to(baseline_dir).as_posix() for p in baseline_dir.rglob("*.json")], [profile])
+
+        self.resources[path] = (b"\xef\xbb\xbf// heading with /* text */\r\n"
+                                + plain.replace(b'"geometry"', b'// inside controller\r\n"geometry"') + b"// end")
+        self.write_pack()
+        self.assertEqual(self.report("inspect"), expected_inventory)
+        self.assertEqual(self.report("export-behaviors", self.output), expected_export)
+        self.assertEqual([p.relative_to(self.output).as_posix() for p in self.output.rglob("*.json")], [profile])
+        self.assertEqual((self.output / profile).read_bytes(), (baseline_dir / profile).read_bytes())
+
+        # A comment must never hide an existing default-controller override.
+        for name, heading in (("override-plain", b""), ("override-line", b"// heading\n")):
+            with self.subTest(name=name):
+                self.resources[path] = heading + plain.replace(b"controller.render.probe", b"controller.render.default")
+                self.write_pack()
+                selected["blockers"] = [f"linked resource pack redeclares controller.render.default: RP/{path}"]
+                self.assertEqual(self.report("export-behaviors", self.root / name), expected_export)
+
+    def test_rp_render_controller_line_comments_keep_strict_json_diagnostics(self):
+        cases = {
+            "duplicate": (b'// note\n{"render_controllers": {}, "render_controllers": {}}',
+                          "duplicate JSON key: render_controllers"),
+            "nonfinite": (b'// note\n{"render_controllers": NaN}', "invalid JSON constant: NaN"),
+            "malformed": (b'// note\r\n{"render_controllers": {} // note\r\n"format_version": "1.8.0"}',
+                          "Expecting ',' delimiter: line 3 column 1 (char 44)"),
+        }
+        for name, (raw, _) in cases.items():
+            self.resources[f"render_controllers/{name}.json"] = raw
+        self.write_pack()
+        report = self.report("inspect")
+        found = {row["source"]: (row["id"], row["status"], row["reason"]) for row in report["entries"]
+                 if row["source"].startswith("RP/render_controllers/")}
+        self.assertEqual(found, {f"RP/render_controllers/{name}.json": (None, "unsupported", f"invalid JSON: {reason}")
+                                 for name, (_, reason) in cases.items()})
+        self.assertEqual(report["compatibility_totals"]["unsupported"], len(cases))
+
     def test_inspect_keeps_scope_and_manifests_strict(self):
-        behavior = ["features/test.json", "animations_wrong/test.json", "blocks/other.json", "recipes/other.json"]
-        resources = ["entity/test.json", "render_controllers/test.json", "models/entity/test.json", "unknown/test.json"]
+        behavior = ["features/test.json", "animations_wrong/test.json", "blocks/other.json", "recipes/other.json",
+                    "render_controllers/test.json"]
+        strict_rp = ["entity/test.json", "models/entity/test.json", "unknown/test.json",
+                     "render_controllers_wrong/test.json"]
         for heading in (b"// not enabled\n", b"/* not enabled */\n"):
             with self.subTest(heading=heading):
+                resources = strict_rp + (["render_controllers/test.json"] if heading.startswith(b"/*") else [])
                 self.behavior.update(dict.fromkeys(behavior, heading + b"{}"))
                 self.resources.update(dict.fromkeys(resources, heading + b"{}"))
                 self.write_pack()

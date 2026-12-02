@@ -46,8 +46,8 @@ member sizes. The top-level archive file also cannot exceed 128 MiB.
 
 Bedrock line comments (`//`) remain accepted only in selected definition
 files: BP animations, animation controllers, entities, items, loot tables
-and spawn rules; RP animations, animation controllers and the exact
-`textures/item_texture.json`, `textures/terrain_texture.json` and
+and spawn rules; RP animations, animation controllers, render controllers,
+and the exact `textures/item_texture.json`, `textures/terrain_texture.json` and
 `textures/flipbook_textures.json` files. Comment-like text inside strings is
 preserved, and duplicate keys and malformed JSON still fail. Block comments
 (`/* … */`) and comments in manifests are not accepted. Resource-pack client
