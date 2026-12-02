@@ -1,6 +1,6 @@
 """Local command reference, indexed without opening an add-on or Fabric project."""
 
-from . import port_inventory, port_relations, port_schedule
+from . import family_report, port_inventory, port_relations, port_schedule
 from .reader import InputError
 
 
@@ -24,6 +24,12 @@ _BINDING = "--item ID --component ID"
 _SOURCE = "[--source PACK_RELATIVE_PATH:LINE]"
 _EXPORT_LIMITS = "4,096 candidates and requested IDs; 16 MiB total normalized JSON; requires a fresh output directory."
 
+FAMILY_REPORT_LIMITS = (f"{INPUT_LIMITS} {INVENTORY_LIMITS} At most {family_report._MAX_IDS} ID selectors "
+                        f"(512 characters each) and {family_report._MAX_FACT_BYTES // (1024 * 1024)} MiB of facts. "
+                        "No match returns an empty primary selection, not proof of absence.")
+FAMILY_EXPORT_LIMITS = (f"{INPUT_LIMITS} {_EXPORT_LIMITS} Standalone model geometry only; output must be outside "
+                        "the input and Fabric projects. No integration, runtime validation or parity.")
+
 # Full parameter spellings, not argparse's optional abbreviations. Command help
 # remains the complete reference for per-format and per-feature restrictions.
 _COMMANDS = {
@@ -31,6 +37,8 @@ _COMMANDS = {
                      "Local command reference; does not inspect an input or host."),
     "inspect": ("inventory", [f"inspect INPUT [--summary] {_ROTATION}", f"inspect INPUT --unified {_VIEW}"],
                 INPUT_LIMITS + " " + INVENTORY_LIMITS),
+    "family-report": ("families", ["family-report INPUT --family FAMILY [--id ID ...]"], FAMILY_REPORT_LIMITS),
+    "export-family": ("families", ["export-family INPUT OUTPUT --family model [--id ID ...]"], FAMILY_EXPORT_LIMITS),
     "plan-port": ("planning", [f"plan-port INPUT [--project HOST] [--priority {{impact,family,lexical}}] {_VIEW}"],
                   INPUT_LIMITS + " " + INVENTORY_LIMITS + " " + SCHEDULE_LIMITS + " " + HOST_LIMITS),
     "compare-project": ("integration", [f"compare-project INPUT HOST {_VIEW}"],

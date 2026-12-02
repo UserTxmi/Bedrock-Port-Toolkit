@@ -4,7 +4,9 @@ import json
 import sys
 from time import perf_counter
 
+from .capabilities import FAMILY_EXPORT_LIMITS, FAMILY_REPORT_LIMITS
 from .entity_export import configure_export_commands, export_entities
+from .family_report import FAMILIES
 from .generator import convert_addon
 from .inspect_summary import render_summary
 from .partial_export import CONSTRAINTS, export_structures
@@ -115,6 +117,24 @@ def main(argv=None):
         integration.add_argument("--source", metavar="PACK_RELATIVE_PATH:LINE",
                                  help="select the exact script and registration start line")
     configure_port_commands(commands, inspect)
+    dossier = commands.add_parser(
+        "family-report", help="show bounded source evidence for one family",
+        description="Report declarations and proven static relationships without writing files. " + FAMILY_REPORT_LIMITS,
+        allow_abbrev=False,
+    )
+    grouped = commands.add_parser(
+        "export-family", help="stage reusable artifacts for the model family",
+        description="Prepare grouped normalized geometry, not a Fabric project. " + FAMILY_EXPORT_LIMITS,
+        allow_abbrev=False,
+    )
+    for command in (dossier, grouped):
+        command.add_argument("input", help="directory or ZIP-based Bedrock archive")
+        command.add_argument("--id", action="append", default=[], metavar="ID",
+                             help="select an exact source identifier (repeatable; default: all family rows)")
+    dossier.add_argument("--family", required=True, metavar="FAMILY",
+                        help="source family: " + ", ".join(FAMILIES))
+    grouped.add_argument("output", help="new directory for artifacts and their manifest")
+    grouped.add_argument("--family", required=True, metavar="model", help="only model is supported")
     args = parser.parse_args(argv)
     if args.command == "inspect":
         if args.unified and (args.summary or args.rotation is not None):
@@ -128,6 +148,14 @@ def main(argv=None):
             args.command == "inspect" and args.unified
         ):
             report = port_report(args)
+        elif args.command == "family-report":
+            from .family_report import family_report
+
+            report = family_report(args.input, args.family, args.id)
+        elif args.command == "export-family":
+            from .family_export import export_family
+
+            report = export_family(args.input, args.output, args.family, args.id)
         elif args.command == "analyze-scripts":
             from .script_report import inspect_script_pack
 

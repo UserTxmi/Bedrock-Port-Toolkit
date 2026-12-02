@@ -46,7 +46,7 @@ class PortCliTests(unittest.TestCase):
         self.assertEqual(report, self.report('capabilities'))
         self.assertEqual(set(report['commands']), {
             'capabilities', 'inspect', 'plan-port', 'compare-project', 'convert', 'export-structures',
-            'export-models', 'export-animations', 'generate-entity', 'export-behaviors', 'generate-mob',
+            'family-report', 'export-family', 'export-models', 'export-animations', 'generate-entity', 'export-behaviors', 'generate-mob',
             'analyze-scripts', 'generate-mechanic', 'export-callback', 'plan-integration', 'stage-integration',
         })
         filtered = self.report('capabilities', '--family', 'planning')

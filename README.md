@@ -108,7 +108,8 @@ python -m bedrock_port plan-port INPUT --project HOST --priority impact --detail
 
 - `capabilities` lists syntax and limits without reading either input. Its
   exact command families are `discovery`, `inventory`, `planning`,
-  `integration`, `conversion`, `structures`, `entities`, and `scripts`.
+  `integration`, `conversion`, `structures`, `entities`, `scripts`, and
+  `families`. These group commands and are distinct from source families.
 - The three analysis views default to compact JSON summaries with omitted
   counts; `--details` adds evidence and stable source keys. Their `--family`
   filter selects output only, not what gets scanned or scheduled. Source
@@ -120,6 +121,76 @@ python -m bedrock_port plan-port INPUT --project HOST --priority impact --detail
   supported whole conversion), and `blocked` (an issue must be resolved).
   These are source assessments, not fidelity claims. `--unified` cannot be
   combined with the legacy `--summary` or `--rotation` options.
+
+### Inspect a family and prepare model artifacts
+
+```sh
+python -m bedrock_port capabilities --family families
+python -m bedrock_port family-report INPUT --family block --id demo:first --id demo:second
+python -m bedrock_port family-report INPUT --family texture
+python -m bedrock_port export-family INPUT OUTPUT --family model --id geometry.example
+```
+
+`family-report` reads one bounded source snapshot and accepts the source
+families listed above. With no `--id`, it selects all rows in that family;
+repeat `--id` to select exact IDs without discarding same-ID occurrences.
+Rows and fact locators retain inventory keys, pack UUIDs, source paths and
+entries; keys distinguish occurrences. Authored facts include JSON pointers
+into their original documents. Use the family-only `texture` view for
+`textures/flipbook_textures.json` facts; `flipbook` is not a source family
+and atlas tiles are not independent inventory IDs.
+
+The dossier includes direct proven neighbors and, for proven replacement
+items, incoming recipe and loot links. Edges retain direction, locator and
+purpose, and validation links do not impose implementation order. Other
+references (including unreadable or ambiguous candidates) are reported
+separately. Declarations and derived static evidence are not exported
+artifacts, Java runtime observations, or Bedrock fidelity. For example, a
+loot link does not guarantee drops, counts, or chances; a custom component
+binding does not prove callback execution or side effects. Missing or
+unobserved evidence is not proof of absence. Recipe unlock declarations are
+source facts; supported conversion of simple item unlock alternatives was
+already available in v0.7.5 (#17).
+
+Valid empty selections return JSON with `status: no_match` and exit 0;
+`selection.unmatched_ids` lists explicit IDs not found in the snapshot.
+Invalid families or IDs and input/snapshot limit errors exit 1 with a
+stderr diagnostic; malformed CLI syntax exits 2. The reader limits above
+apply, along with 50,000 source nodes, 200,000 relationships, and 128 ID
+selectors of up to 512 characters each. The dossier reports its subset and
+unreadable or incomplete evidence; a 2 MiB fact budget truncates facts
+and sets `coverage.fact_limit_reached`. The command writes no artifacts.
+
+`export-family` currently accepts only `--family model` and stages the
+supported subset of normalized resource-pack geometry, not Java block or
+item model assets ready for installation. Select all or repeat `--id` for
+exact geometry IDs. It uses the reader limits above, at most 4,096 candidate
+entries and 4,096 ID selectors, and at most 16 MiB of normalized JSON geometry.
+Use a fresh, safe destination outside the input and any recognized Fabric
+project. Output is never merged or overwritten. If any artifacts are staged,
+`family-export-manifest.json` mirrors the JSON report and groups resource
+outputs and omissions by source pack, path, entry and occurrence; hashes
+identify source and emitted bytes. For example, supported geometry can be
+staged while its GUI transform is listed as manual. Unknown identity and
+ambiguous or unsupported geometry are not silently exported as complete.
+
+The JSON status is `prepared` for a complete selection within this artifact
+scope, `partial` for staged output with omissions or unmatched IDs, or
+`no_artifacts` when nothing can be staged (no directory is created). Each
+returns exit 0. Invalid selections or unsafe/existing destinations fail
+rather than replacing data. Preparation does not install textures, register
+content, validate Minecraft behavior, or establish parity.
+
+### Replay the authored benchmark
+
+See the [authored family benchmark](tests/family_benchmark_assets/README.md)
+for the sealed v0.7.5 baseline, candidate command, matching and timing
+policy, and required Java 25 / Gradle 9.8.2 toolchain. Both recipe arms run
+through the same Minecraft Java/Fabric GameTests and production JAR check;
+the #19 model comparison is artifact-only. CI runs the authored family CLI
+and oracle checks plus the candidate recipe native/JAR gate, not the full
+timed replay of both arms. Neither Java behavior under those controls nor
+normalized model bytes establish Bedrock parity.
 
 ### Read the port plan
 

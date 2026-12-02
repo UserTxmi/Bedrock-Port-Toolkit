@@ -1,6 +1,21 @@
 # Changelog
 
-## 0.7.5 (unreleased)
+## 0.8.0 (unreleased)
+
+- Add `family-report` for bounded, read-only family dossiers with exact
+  repeated-ID selection, source provenance, and proven relationships kept
+  separate from unknown or unresolved references.
+- Add `export-family --family model` for grouped normalized model geometry
+  staged to a fresh destination. The manifest records provenance and manual
+  or omitted resources. This is artifact preparation, not Java integration,
+  Minecraft validation, or Bedrock parity.
+- Extend capabilities, CLI help, and authored workflow coverage. CI checks
+  benchmark source and recipe artifacts alongside the existing candidate
+  Minecraft/JAR gate. The matched benchmark uses the v0.7.5 recipe unlock
+  support (#17); its model assignment is artifact-only. No sealed release
+  measurement or speedup is claimed here.
+
+## 0.7.5
 
 - Supported shaped and shapeless crafting recipes translate simple item
   `unlock` lists into Java inventory advancements. Any one listed item is

@@ -88,7 +88,9 @@ jobs:
         run: |
           scratch=$(mktemp -d)
           python -B -m tests.recipe_metadata_probe build "$scratch/input"
+          python -B -m tools.family_benchmark check recipe-source "$scratch/input"
           python -B -m bedrock_port convert "$scratch/input" "$scratch/candidate"
+          python -B -m tools.family_benchmark check recipe-artifacts "$scratch/candidate/src/generated/main/resources"
           python -B -m tests.recipe_metadata_probe prepare "$scratch/candidate" "$scratch/overlay"
           gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
             -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \

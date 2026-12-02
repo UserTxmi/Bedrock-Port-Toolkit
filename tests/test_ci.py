@@ -68,12 +68,19 @@ class WorkflowProbeTests(unittest.TestCase):
                     if name == "Verify Frontier Survey issue #12 placement boundaries":
                         self.assertEqual(command[command.index("--variant") + 1].removesuffix(";"), "issue12")
                 if module == "recipe_metadata_probe":
-                    steps_in_order = ["tests.recipe_metadata_probe build", "bedrock_port convert",
+                    steps_in_order = ["tests.recipe_metadata_probe build",
+                                      "tools.family_benchmark check recipe-source", "bedrock_port convert",
+                                      "tools.family_benchmark check recipe-artifacts",
                                       "tests.recipe_metadata_probe prepare", "gradle --offline",
                                       '"$scratch/overlay/overlay.gradle"', "build runGameTest",
                                       "tests.recipe_metadata_probe check"]
                     offsets = [script.index(step) for step in steps_in_order]
                     self.assertEqual(offsets, sorted(offsets))
+                    result = subprocess.run([sys.executable, "-B", "-m", "tools.family_benchmark", "check", "--help"],
+                                            cwd=root, capture_output=True, text=True)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    for kind in ("recipe-source", "recipe-artifacts"):
+                        self.assertIn(kind, result.stdout)
 
 
 class BuildVerificationTests(unittest.TestCase):
