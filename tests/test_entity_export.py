@@ -122,13 +122,11 @@ class EntityExportTests(ExportFixture):
     def test_malformed_or_nonisolatable_item_display_transforms_are_rejected(self):
         path = "models/blocks/plate.json"
         doc = self.resources[path] = synthetic_plate()
-        for transforms, detail in (
-            ({"gui": {"translation": "invalid"}}, ".gui.translation: expected an array of length 3"),
-            ({"gui": {"fit_to_frame": 0}}, ".gui.fit_to_frame: expected a boolean"),
-            ({"gui": {}, "ground": {}}, ": unsupported field 'ground'"),
-        ):
+        transforms_field = "item_display_transforms"
+        for transforms in ({"gui": {"translation": "invalid"}}, {"gui": {"fit_to_frame": 0}},
+                           {"gui": {}, "ground": {}}, {"gui": {"nested": {"fit_to_frame": False}}}):
             with self.subTest(transforms=transforms):
-                doc["minecraft:geometry"][0]["item_display_transforms"] = transforms
+                doc["minecraft:geometry"][0][transforms_field] = transforms
                 self.directory()
                 self.assertEqual(self.cli("export-models", "--id", "geometry.synthetic_plate"), {
                     "mode": "models_only", "status": "no_artifacts", "whole_addon": "not_converted",
@@ -136,7 +134,7 @@ class EntityExportTests(ExportFixture):
                     "unmatched": [], "rejected": [
                         {"id": "geometry.synthetic_plate", "entry": "minecraft:geometry[0]", "source": path,
                          "pack_uuid": _uuid(102), "source_sha256": sha256(_bytes(doc)).hexdigest(),
-                         "reason": f"minecraft:geometry[0].item_display_transforms{detail}"}],
+                         "reason": f"minecraft:geometry[0]: unsupported field {transforms_field!r}"}],
                 })
                 self.assertFalse(self.output.exists())
 
@@ -158,7 +156,7 @@ class EntityExportTests(ExportFixture):
                                                "source_sha256": sha256(_bytes(doc)).hexdigest(),
                                                "output": "geometry.good.json"}])
         self.assertEqual([(row["id"], row["reason"]) for row in report["rejected"]], [
-            ("geometry.bad", "minecraft:geometry[0].bones[0].cubes[0].uv: expected an array of length 2"),
+            ("geometry.bad", "minecraft:geometry[2].bones[0].cubes[0].uv: expected an array of length 2"),
             ("geometry../escape", "unsafe export identifier"),
             ("geometry.legacy", "legacy geometry is unsupported"),
         ])

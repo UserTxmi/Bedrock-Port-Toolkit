@@ -49,7 +49,7 @@ def export_family(input_path, output_path, family, ids=()):
             if _stat(path, str(path), directory=False):
                 raise InputError("family export must not be inside a Fabric project")
 
-    rows, files, unmatched = _prepare_visuals(input_path, models=True, requested=requested, require_known_ids=True)
+    rows, files, unmatched = _prepare_visuals(input_path, models=True, requested=requested, grouped=True)
     groups = []
     occurrences = Counter()
     for status, row in rows:

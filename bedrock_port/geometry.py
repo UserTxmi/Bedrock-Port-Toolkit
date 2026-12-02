@@ -44,26 +44,35 @@ class UnsupportedGeometry(ValueError):
     """A geometry feature outside the supported subset, not a malformed value."""
 
 
-def standalone_geometry(document, entry):
+def _validate_gui_transform(value, path):
+    transforms = _object(value, {"gui"}, path)
+    if "gui" not in transforms:
+        raise ValueError(f"{path}: expected a gui transform")
+    gui = _object(transforms["gui"], {"translation", "fit_to_frame"}, f"{path}.gui")
+    if "translation" in gui:
+        _vector(gui["translation"], f"{path}.gui.translation")
+    if "fit_to_frame" in gui:
+        _mirror(gui["fit_to_frame"], f"{path}.gui.fit_to_frame")
+
+
+def standalone_geometry(document, entry, *, detail_transform_errors=False):
     """Normalize a singleton model and report any isolated GUI-only omission."""
     model, = document["minecraft:geometry"]
     limitations = []
     if (document.get("format_version") == "1.26.0" and isinstance(model, dict)
             and "item_display_transforms" in model):
-        path = "minecraft:geometry[0].item_display_transforms"
-        transforms = _object(model["item_display_transforms"], {"gui"}, path)
-        if "gui" not in transforms:
-            raise ValueError(f"{path}: expected a gui transform")
-        gui = _object(transforms["gui"], {"translation", "fit_to_frame"}, f"{path}.gui")
-        if "translation" in gui:
-            _vector(gui["translation"], f"{path}.gui.translation")
-        if "fit_to_frame" in gui and type(gui["fit_to_frame"]) is not bool:
-            raise ValueError(f"{path}.gui.fit_to_frame: expected a boolean")
-        document = {**document, "minecraft:geometry": [
-            {key: value for key, value in model.items() if key != "item_display_transforms"}]}
-        limitations.append({"entry": f"{entry}.item_display_transforms.gui",
-                            "reason": "GUI item display transforms are not translated"})
-    return parse_geometry(document, preserve_material_instances=True), limitations
+        path = f"{entry}.item_display_transforms"
+        try:
+            _validate_gui_transform(model["item_display_transforms"], path)
+        except ValueError:
+            if detail_transform_errors:
+                raise
+            # Keep the declaration intact so the parser emits its original rejection.
+        else:
+            document = {**document, "minecraft:geometry": [
+                {key: value for key, value in model.items() if key != "item_display_transforms"}]}
+            limitations.append({"entry": f"{path}.gui", "reason": "GUI item display transforms are not translated"})
+    return _parse_geometry(document, preserve_material_instances=True, singleton_entry=entry), limitations
 
 
 def _object(value, fields, path):
@@ -203,6 +212,10 @@ def _parent_first(bones, path):
 
 def parse_geometry(document: dict, *, preserve_material_instances: bool = False) -> dict[str, dict]:
     """Parse modern cuboids; only standalone export opts in to unresolved face labels."""
+    return _parse_geometry(document, preserve_material_instances=preserve_material_instances)
+
+
+def _parse_geometry(document, *, preserve_material_instances, singleton_entry=None):
     _object(document, {"format_version", "minecraft:geometry"}, "geometry document")
     version = document.get("format_version")
     if version not in _SUPPORTED_VERSIONS:
@@ -211,7 +224,7 @@ def parse_geometry(document: dict, *, preserve_material_instances: bool = False)
     geometries = _array(document.get("minecraft:geometry"), "minecraft:geometry")
     models = {}
     for i, entry in enumerate(geometries):
-        path = f"minecraft:geometry[{i}]"
+        path = singleton_entry or f"minecraft:geometry[{i}]"
         _object(entry, {"description", "bones"}, path)
         desc_path = f"{path}.description"
         desc = _object(entry.get("description"), {

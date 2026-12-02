@@ -68,6 +68,41 @@ class FamilyExportTests(ExportFixture):
         self.assertEqual(self.export(output=repeated), report)
         self.assertEqual(self.snapshot(repeated), files)
 
+    def test_mixed_document_reports_rejection_at_original_entry(self):
+        path = "models/mixed.json"
+        doc = self.resources[path] = models(geometry("geometry.good"), geometry("geometry.bad", size=[-1, 2, 3]),
+                                            geometry("geometry.transform"))
+        doc["format_version"] = "1.26.0"
+        doc["minecraft:geometry"][2]["item_display_transforms"] = {"gui": {"translation": "invalid"}}
+        self.directory()
+        entry = "minecraft:geometry[1]"
+        reason = f"{entry}.bones[0].cubes[0].size[0]: expected a finite integer in [0, 1048576]"
+        report = self.export()
+        files = self.snapshot(self.output)
+        self.assertEqual(set(files), {"family-export-manifest.json", "geometry.good.json"})
+        manifest = json.loads(files["family-export-manifest.json"])
+        self.assertEqual(manifest, report)
+        self.assertEqual(manifest["status"], "partial")
+        good, bad, transform = manifest["groups"]
+        self.assertEqual((good["id"], good["entry"], good["status"]), ("geometry.good", "minecraft:geometry[0]", "preserved"))
+        self.assertEqual((bad["id"], bad["source"], bad["entry"], bad["status"]),
+                         ("geometry.bad", path, entry, "rejected"))
+        self.assertEqual(bad["resources"], [{"entry": entry, "status": "rejected", "reason": reason}])
+        transform_entry = "minecraft:geometry[2]"
+        self.assertEqual((transform["id"], transform["entry"], transform["status"]),
+                         ("geometry.transform", transform_entry, "rejected"))
+        self.assertEqual(transform["resources"], [{"entry": transform_entry, "status": "rejected",
+                                                  "reason": f"{transform_entry}.item_display_transforms.gui.translation: "
+                                                            "expected an array of length 3"}])
+        standalone = self.root / "standalone"
+        provenance = {"source": path, "pack_uuid": _uuid(102), "source_sha256": sha256(_bytes(doc)).hexdigest()}
+        self.assertEqual(self.cli("export-models", output=standalone)["rejected"], [
+            dict(provenance, id="geometry.bad", entry=entry, reason=reason),
+            dict(provenance, id="geometry.transform", entry=transform_entry,
+                 reason=f"{transform_entry}: unsupported field 'item_display_transforms'"),
+        ])
+        self.assertEqual(self.snapshot(standalone), {"geometry.good.json": files["geometry.good.json"]})
+
     def test_no_eligible_output_for_all_omitted_or_unmatched_selection(self):
         self.write_models()
         for ids, unmatched, expected in (

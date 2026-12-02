@@ -204,7 +204,7 @@ def _output_root(source, output):
     return root
 
 
-def _prepare_visuals(source, *, models, requested, times=(), require_known_ids=False):
+def _prepare_visuals(source, *, models, requested, times=(), grouped=False):
     candidates = []
     names = Counter()
     known = set()
@@ -234,7 +234,7 @@ def _prepare_visuals(source, *, models, requested, times=(), require_known_ids=F
         if reason is None:
             try:
                 if models:
-                    parsed, limitations = standalone_geometry(singleton, location)
+                    parsed, limitations = standalone_geometry(singleton, location, detail_transform_errors=grouped)
                 else:
                     parsed = parse_animations(singleton, allow_time_expressions=True)
                 data = parsed[identifier]
@@ -245,7 +245,7 @@ def _prepare_visuals(source, *, models, requested, times=(), require_known_ids=F
         if reason is not None:
             rows.append((status, dict(row, reason=_short(reason))))
         elif not requested or identifier in requested:
-            if require_known_ids and unidentified:
+            if grouped and unidentified:
                 rows.append(("omitted", dict(row, reason="model ID uniqueness is unverified: "
                                                          "resource declarations could not be read")))
                 continue
