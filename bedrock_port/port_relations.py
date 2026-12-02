@@ -11,6 +11,7 @@ from .world_plan import _selector_leaves
 
 _MAX_RELATIONS = 200_000
 _UNPARSEABLE = "Visible candidate definition JSON could not be parsed"
+BLOCK_PLACER_POINTER = "/minecraft:item/components/minecraft:block_placer/block"
 
 
 def obj(value):
@@ -118,7 +119,7 @@ class Relations:
                             evidence, **attrs)
 
 
-def recipe_references(graph, node, kind, body):
+def recipe_references(graph, node, kind, body, *, dossier=False):
     if kind == "recipe_shaped":
         pattern = arr(body.get("pattern"))
         symbols = {char for row in pattern if isinstance(row, str) for char in row if char != " "}
@@ -127,14 +128,20 @@ def recipe_references(graph, node, kind, body):
     elif kind == "recipe_shapeless":
         refs = [(f"ingredients[{i}]", value) for i, value in enumerate(arr(body.get("ingredients")))]
         refs.append(("result", body.get("result")))
-        for i, value in enumerate(arr(body.get("unlock"))):
-            target = authored_id(obj(value).get("item"), bare=True)
-            graph.reference(node, target, ("item", "block"), f"unlock[{i}]", necessity="optional",
-                            phase="validation", external=bool(target and target.startswith("minecraft:")))
     elif kind == "recipe_furnace":
         refs = [(key, body.get(key)) for key in ("input", "output")]
     else:
         return
+    item_kinds = ("item", "block")
+    unreadable = item_kinds if dossier else ()
+    if kind == "recipe_shapeless" or (dossier and kind == "recipe_shaped"):
+        for i, value in enumerate(arr(body.get("unlock"))):
+            target = authored_id(obj(value).get("item"), bare=True)
+            graph.reference(node, target, item_kinds, f"unlock[{i}]", necessity="optional",
+                            phase="validation", external=bool(target and target.startswith("minecraft:")),
+                            unreadable_kinds=unreadable if target and not target.startswith("minecraft:") else ())
+    if dossier and kind == "recipe_shaped" and isinstance(body.get("result"), list):
+        refs[-1:] = [(f"result[{i}]", value) for i, value in enumerate(body["result"])]
     for field, value in refs:
         if isinstance(value, dict) and "tag" in value and "item" not in value:
             tag = value["tag"]
@@ -143,11 +150,12 @@ def recipe_references(graph, node, kind, body):
             continue
         target = authored_id(obj(value).get("item") if isinstance(value, dict) else value,
                              bare=kind != "recipe_shaped")
-        graph.reference(node, target, ("item", "block"), field,
-                        external=bool(target and target.startswith("minecraft:")))
+        graph.reference(node, target, item_kinds, field,
+                        external=bool(target and target.startswith("minecraft:")),
+                        unreadable_kinds=unreadable if target and not target.startswith("minecraft:") else ())
 
 
-def loot_references(graph, node, document):
+def loot_references(graph, node, document, *, unreadable_rows=None):
     # A drop target is looked up when validating the resource, not when constructing registrations.
     for i, pool in enumerate(arr(document.get("pools"))):
         for j, entry in enumerate(arr(obj(pool).get("entries"))):
@@ -155,11 +163,38 @@ def loot_references(graph, node, document):
             field = f"pools[{i}].entries[{j}].name"
             if entry.get("type") == "item":
                 target = authored_id(entry.get("name"), bare=True)
-                graph.reference(node, target, ("item", "block"), field, phase="validation",
-                                external=bool(target and target.startswith("minecraft:")))
+                external = bool(target and target.startswith("minecraft:"))
+                graph.reference(node, target, ("item", "block"), field, phase="validation", external=external,
+                                unreadable_kinds=("item", "block") if unreadable_rows is not None and not external else ())
             elif entry.get("type") == "loot_table":
                 target = loot_path(entry.get("name"))
+                if unreadable_rows is not None and target is not None:
+                    candidate, _ = graph.resolve(node["pack_uuid"], target, ("loot_table",), "path")
+                    if candidate is not None and candidate["key"] in unreadable_rows:
+                        graph.unresolved(node, target, ("loot_table",), "unreadable",
+                                         dict(kind="source_reference", path=node["path"], field=field, value=target),
+                                         certainty="uncertain")
+                        continue
                 graph.reference(node, target, ("loot_table",), field, field="path")
+
+
+def block_placement_reference(graph, node, document):
+    """A replacement item names its placed block explicitly, never by item ID."""
+    components = obj(obj(document.get("minecraft:item")).get("components"))
+    if "minecraft:block_placer" not in components:
+        return
+    value = obj(components["minecraft:block_placer"]).get("block")
+    target = authored_id(value, bare=True)
+    pointer = BLOCK_PLACER_POINTER
+    attrs = dict(necessity="optional", phase="validation")
+    if target is not None:
+        graph.reference(node, target, ("block",), pointer,
+                        external=target.startswith("minecraft:"), unreadable_kinds=("block",)
+                        if not target.startswith("minecraft:") else (), **attrs)
+    else:
+        graph.unresolved(node, None, ("block",), "unknown",
+                         dict(kind="source_reference", path=node["path"], field=pointer,
+                              reason="Unsupported block placer target"), certainty="uncertain", **attrs)
 
 
 def loot_path(value):

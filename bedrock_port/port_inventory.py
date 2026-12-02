@@ -4,14 +4,15 @@ import json
 
 from .animation import parse_animations
 from .behavior_source import plan_pack_behaviors
-from .block_rules import _STAIR_TRAITS_ONLY
+from .block_rules import _STAIR_TRAITS_ONLY, plan_block
 from .eligibility import declarative_issues
 from .entity_export import _entries as visual_entries, _safe_id, _short
 from .generator import block_loot_location
 from .geometry import parse_geometry
 from .planner import _dependencies, _identifier, _png, _source, plan_packs
 from .port_relations import (
-    Relations, authored_id, loot_path, loot_references, obj, recipe_references, texture_path, world_references,
+    Relations, authored_id, block_placement_reference, loot_path, loot_references, obj, recipe_references,
+    texture_path, world_references,
 )
 from .reader import InputError, read_addon, read_definition_json
 from .script_report import analyze_script_packs
@@ -188,11 +189,14 @@ def _script_info(graph, pack_rows, source_nodes):
                                      dict(kind="script_binding", path=asset["path"], pointer=binding["pointer"]))
 
 
-def _link_patterns(graph, patterns, source_nodes):
+def _link_patterns(graph, patterns, source_nodes, *, registration_sites=None):
     for node, pattern in patterns:
         uuid = node["pack_uuid"]
         source = source_nodes[uuid, node["path"]]
-        graph.add(node, source, dict(kind="script_registration", path=node["path"], span=pattern["spans"]["registration"]))
+        span = pattern["spans"]["registration"]
+        site = None if registration_sites is None else registration_sites.get((uuid, node["path"], span["start"], node["id"]))
+        certainty = "proven" if registration_sites is None or (site and site["status"] == "resolved") else "uncertain"
+        graph.add(node, source, dict(kind="script_registration", path=node["path"], span=span), certainty=certainty)
         for selector in pattern["selectors"]:
             if item := source_nodes.get((uuid, selector["path"])):
                 graph.add(item, node, dict(kind="script_binding", path=selector["path"], pointer=selector["pointer"],
@@ -272,7 +276,10 @@ def _texture_links(graph, node, document, atlas_entries):
 
 def unified_inventory(input_path) -> dict:
     """Return deterministic, JSON-ready source nodes, typed edges and unresolved requirements."""
-    packs = read_addon(input_path)
+    return _inventory(read_addon(input_path))
+
+
+def _inventory(packs, *, dossier=None) -> dict:
     effective = plan_packs(packs)
     closures, _ = _dependencies(packs)
     other_issues = declarative_issues(effective.pack_issues, effective.script_blockers)
@@ -314,6 +321,10 @@ def unified_inventory(input_path) -> dict:
                         unreadable[kind].add(pack.uuid)
                 for row in _visuals(pack, path, doc, error, folder == "models", stair_treads):
                     add(row)
+                    if dossier is not None:
+                        dossier["documents"][pack.uuid, path] = doc
+                        if error:
+                            dossier["unreadable"][row["key"]] = error
                     if pack.kind == "resources" and row["kind"] != "animation_controller" and _safe_id(row.get("id")):
                         visual_ids[row["kind"], row["id"].casefold()] += 1
                 continue
@@ -321,6 +332,12 @@ def unified_inventory(input_path) -> dict:
             source_nodes[pack.uuid, path] = node
             if error and node["kind"] == "client_entity":
                 unreadable["client_entity"].add(pack.uuid)
+            if dossier is not None:
+                dossier["documents"][pack.uuid, path] = doc
+                if error:
+                    dossier["unreadable"][node["key"]] = error
+                    if pack.kind == "data" and folder in {"items", "blocks"}:
+                        unreadable[folder[:-1]].add(pack.uuid)
             document = obj(doc)
             if node["kind"] in {"entity", "client_entity", "spawn_rules"}:
                 identifier = obj(obj(document.get(f"minecraft:{node['kind']}")).get("description")).get("identifier")
@@ -366,11 +383,13 @@ def unified_inventory(input_path) -> dict:
             node.update(status="blocked", reason=_short("; ".join(other_issues[node["pack_uuid"]])))
 
     graph = Relations(nodes, closures, unreadable)
+    if dossier is not None:
+        dossier.update(graph=graph, patterns=patterns, registrations=registrations, scripts=script_report["packs"])
     loot_outputs = defaultdict(dict)
     for pack, node, doc, entry in files:
         kind, uuid = node["kind"], pack.uuid
         if kind.startswith("recipe_"):
-            recipe_references(graph, node, kind, obj(doc.get(f"minecraft:{kind}")))
+            recipe_references(graph, node, kind, obj(doc.get(f"minecraft:{kind}")), dossier=dossier is not None)
         elif kind in _WORLD | {"structure"}:
             data = (entry.data or {}) if entry else {}
             if kind == "structure" and effective.pack_issues[uuid] and node.get("id"):
@@ -385,6 +404,21 @@ def unified_inventory(input_path) -> dict:
             world_references(graph, node, doc, data)
         if kind in {"item", "block"}:
             _texture_links(graph, node, doc, atlas_entries)
+        if dossier is not None:
+            if kind == "item":
+                block_placement_reference(graph, node, doc)
+            if kind == "block" and entry:
+                if entry.block_plan is not None:
+                    dossier["native_blocks"][node["key"]] = entry.block_plan, "whole_pack_plan"
+                elif node.get("standalone_status") == "partial":
+                    # The public eligibility report intentionally omits the
+                    # conditional payload. Reuse the same shape validator.
+                    body = obj(doc.get("minecraft:block"))
+                    components = obj(body.get("components"))
+                    plan = plan_block({**doc, "minecraft:block": {**body, "components": {
+                        key: value for key, value in components.items() if key != "minecraft:loot"}}})
+                    if plan.status == "planned":
+                        dossier["native_blocks"][node["key"]] = plan, "declarative_only"
         if kind in {"block", "client_entity", "entity", "spawn_rules"}:
             _visual_links(graph, node, doc, companions[uuid])
         if kind == "behavior_profile":
@@ -408,6 +442,8 @@ def unified_inventory(input_path) -> dict:
             if path is not None:
                 table, resolution = graph.resolve(uuid, path, ("loot_table",), "path")
                 evidence = dict(kind="source_reference", path=node["path"], field="components.minecraft:loot", value=path)
+                if dossier is not None and table is not None and table["key"] in dossier["unreadable"]:
+                    table, resolution = None, "unreadable"
                 if table is None:
                     # Missing source input still blocks conversion of the owning block.
                     graph.unresolved(node, path, ("loot_table",), resolution, evidence)
@@ -419,7 +455,7 @@ def unified_inventory(input_path) -> dict:
                         loot_outputs[table["key"]][location] = (identifier, node["key"])
     for _, node, doc, _ in files:
         if node["kind"] == "loot_table":
-            loot_references(graph, node, doc)
+            loot_references(graph, node, doc, unreadable_rows=None if dossier is None else dossier["unreadable"])
             if outputs := loot_outputs.get(node["key"]):
                 locations = sorted(outputs)
                 node.update(status="partial", emission="embedded", reason="Emitted only via its owning Java blocks",
@@ -428,7 +464,10 @@ def unified_inventory(input_path) -> dict:
                     node["id"] = outputs[locations[0]][0]
 
     _script_info(graph, script_report["packs"], source_nodes)
-    _link_patterns(graph, patterns, source_nodes)
+    sites = None if dossier is None else {
+        (record["uuid"], site["path"], site["span"]["start"], site["component_id"]): site
+        for record in script_report["packs"] for site in record["registrations"]}
+    _link_patterns(graph, patterns, source_nodes, registration_sites=sites)
     for node, site in registrations:
         graph.add(node, source_nodes[node["pack_uuid"], node["path"]],
                   dict(kind="script_registration", path=node["path"], span=site["span"]),
