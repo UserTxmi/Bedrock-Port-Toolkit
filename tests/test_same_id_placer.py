@@ -90,6 +90,55 @@ class SameIdPlacerTests(unittest.TestCase):
         self.assertEqual(self.convert(self.input, self.output), report)
         self.assertEqual(snapshot(self.output), first)
 
+    def test_recipe_ingredient_and_unlock_use_the_pair_only_at_the_visible_version(self):
+        bp, rp = fixture()
+        recipe = bp.pop("recipes/tile.json")
+        recipe["minecraft:recipe_shapeless"]["ingredients"] = [{"item": ITEM}]
+        self.write(bp, rp)
+        consumer, _ = _pack(NS, "Recipe Consumer", 920, extra=False)
+        manifest = consumer["manifest.json"]
+        for version, resolution in (([1, 0, 0], None), ([2, 0, 0], "not_visible"), (None, "not_visible")):
+            with self.subTest(version=version):
+                manifest["dependencies"] = ([] if version is None else [
+                    {"uuid": bp["manifest.json"]["header"]["uuid"], "version": version}])
+                write_pack(self.input / "Consumer", {"manifest.json": manifest, "recipes/unlock.json": recipe})
+                before = snapshot(self.input)
+                convert = self.convert(self.input, self.output / str(version))
+                self.counts(convert, 3 if resolution is None else 2, 0 if resolution is None else 1)
+                project = self.output / str(version)
+                if resolution is None:
+                    self.assertEqual(json.loads((project / RECIPE).read_bytes())["ingredients"], [ITEM])
+                    advancement = json.loads((project / ADVANCEMENT).read_bytes())
+                    self.assertEqual(advancement["criteria"]["has_item"]["conditions"], {"items": [{"items": [ITEM]}]})
+                else:
+                    self.assertFalse((project / RECIPE).exists())
+                    self.assertFalse((project / ADVANCEMENT).exists())
+
+                result = self.cli("plan-port", self.input, "--family", "recipe", "--details")
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                plan = json.loads(result.stdout)
+                self.assertEqual(result.stdout, json.dumps(plan, indent=2, sort_keys=True) + "\n")
+                self.assertEqual(snapshot(self.input), before)
+                recipe_key, = plan["work"]
+                self.assertEqual(plan["work"][recipe_key]["status"], "automatic" if resolution is None else "blocked")
+                requirements = [row for row in plan["requirements"] if row["target"] == ITEM]
+                if resolution is None:
+                    self.assertNotIn(recipe_key, plan["held"])
+                    self.assertIn(recipe_key, {key for wave in plan["frontiers"] for key in wave})
+                    self.assertEqual(requirements, [])
+                    ingredient, = plan["constraints"]["implementation"]
+                    unlock, = plan["constraints"]["validation"]
+                    self.assertEqual((ingredient["dependent"], ingredient["necessity"], ingredient["certainty"],
+                                      ingredient["evidence"]["field"]), (recipe_key, "required", "proven", "ingredients[0]"))
+                    self.assertEqual((unlock["prerequisite"], unlock["dependent"], unlock["necessity"],
+                                      unlock["certainty"], unlock["evidence"]["field"]),
+                                     (ingredient["prerequisite"], recipe_key, "optional", "proven", "unlock[0]"))
+                else:
+                    self.assertIn(recipe_key, plan["held"])
+                    self.assertEqual((plan["constraints"]["implementation"], plan["constraints"]["validation"]), ([], []))
+                    self.assertEqual({(row["evidence"]["field"], row["resolution"]) for row in requirements},
+                                     {("ingredients[0]", resolution), ("unlock[0]", resolution)})
+
     def test_standalone_item_and_ordinary_block_keep_existing_behavior(self):
         bp, rp = fixture(pair=False)
         self.write(bp, rp)

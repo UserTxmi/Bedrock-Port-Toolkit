@@ -38,9 +38,10 @@ def texture_path(value):
 
 
 class Relations:
-    def __init__(self, nodes, closures, unreadable, *, strict_ids=False):
+    def __init__(self, nodes, closures, unreadable, *, placer_blocks, strict_ids=False):
         self.closures = closures
         self.unreadable = unreadable
+        self.placer_blocks = placer_blocks
         self.strict_ids = strict_ids
         self.requirement_scopes = {}
         self.index = defaultdict(lambda: defaultdict(list))
@@ -77,8 +78,8 @@ class Relations:
         if len(self.edges) + len(self.requirements) > _MAX_RELATIONS:
             raise InputError(f"inventory exceeds {_MAX_RELATIONS} relationships")
 
-    def resolve(self, uuid, value, kinds, field="id", scope=None):
-        key = uuid, value, kinds, field, scope
+    def resolve(self, uuid, value, kinds, field="id", scope=None, *, recipe_item=False):
+        key = uuid, value, kinds, field, scope, recipe_item
         if key not in self.resolutions:
             allowed = self.closures[uuid] if scope is None else scope
             seen, found, ambiguous = False, None, False
@@ -89,6 +90,12 @@ class Relations:
                 candidates = packs if len(packs) < len(allowed) else allowed
                 for candidate in candidates:
                     if candidate not in allowed or not (rows := packs.get(candidate)):
+                        continue
+                    if (recipe_item and kind == "block" and len(rows) == 1 and found is not None
+                            and found["kind"] == "item" and found["pack_uuid"] == candidate
+                            and (candidate, rows[0]["source"]) in self.placer_blocks):
+                        # The registered BlockItem uses the item declaration. Keep checking
+                        # other visible candidates and the usual unreadable-kind safeguard.
                         continue
                     if found is not None or len(rows) != 1:
                         ambiguous = True
@@ -111,11 +118,12 @@ class Relations:
         return any(not allowed.isdisjoint(self.unreadable.get(kind, ())) for kind in kinds)
 
     def reference(self, node, value, kinds, field_at, *, field="id", scope=None, external=False,
-                  necessity="required", certainty="proven", phase="implementation", unreadable_kinds=()):
+                  necessity="required", certainty="proven", phase="implementation", unreadable_kinds=(),
+                  recipe_item=False):
         if value is None:
             return
         evidence = {"kind": "source_reference", "path": node["path"], "field": field_at, "value": value}
-        target, resolution = self.resolve(node["pack_uuid"], value, kinds, field, scope)
+        target, resolution = self.resolve(node["pack_uuid"], value, kinds, field, scope, recipe_item=recipe_item)
         attrs = dict(necessity=necessity, certainty=certainty, phase=phase)
         if target is not None:
             self.add(node, target, evidence, **attrs)
@@ -155,7 +163,8 @@ def recipe_references(graph, node, kind, body, *, dossier=False):
         for i, value in enumerate(arr(body.get("unlock"))):
             target = authored_id(obj(value).get("item"), bare=True)
             graph.reference(node, target, item_kinds, f"unlock[{i}]", necessity="optional",
-                            phase="validation", external=bool(target and target.startswith("minecraft:")))
+                            phase="validation", external=bool(target and target.startswith("minecraft:")),
+                            recipe_item=True)
     if dossier and kind == "recipe_shaped" and isinstance(body.get("result"), list):
         refs[-1:] = [(f"result[{i}]", value) for i, value in enumerate(body["result"])]
     for field, value in refs:
@@ -167,7 +176,7 @@ def recipe_references(graph, node, kind, body, *, dossier=False):
         target = authored_id(obj(value).get("item") if isinstance(value, dict) else value,
                              bare=kind != "recipe_shaped")
         graph.reference(node, target, item_kinds, field,
-                        external=bool(target and target.startswith("minecraft:")))
+                        external=bool(target and target.startswith("minecraft:")), recipe_item=True)
 
 
 def loot_references(graph, node, document, *, unreadable_rows=None):

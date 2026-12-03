@@ -10,6 +10,7 @@ import zipfile
 from bedrock_port.family_report import family_report
 from bedrock_port.reader import InputError
 from tests.fixtures import _png
+from tests.test_same_id_placer import BLOCK_FILE, ITEM, ITEM_FILE, NS, fixture, write_pack
 
 
 MAIN = '00000000-0000-4000-8000-000000000010'
@@ -146,6 +147,50 @@ class FamilyReportTests(unittest.TestCase):
                          {'craft:object': 'unknown', 'minecraft:stick': 'external'})
         self.assertEqual({(row['subject'], row['value']) for row in report['facts']},
                          {('recipe_result', 'craft:object'), ('recipe_ingredient', 'minecraft:stick')})
+
+    def test_cli_same_id_recipe_links_require_planner_proof_and_uniqueness(self):
+        bp, rp = fixture()
+        recipe_id = f'{NS}:tile_recipe'
+        bp['recipes/tile.json'] = {'format_version': '1.21.0', 'minecraft:recipe_shaped': {
+            'description': {'identifier': recipe_id}, 'tags': ['crafting_table'], 'pattern': ['C'],
+            'key': {'C': {'item': ITEM}}, 'result': {'item': 'minecraft:stick'}, 'unlock': [{'item': ITEM}],
+        }}
+        write_pack(self.root / 'art', rp)
+        self.put('logic/loot_tables/drop.json', {'pools': [{'entries': [{'type': 'item', 'name': ITEM}]}]})
+        for case, resolution in (('proven', None), ('unreadable', 'unknown'), ('rejected', 'ambiguous'),
+                                 ('third declaration', 'ambiguous')):
+            with self.subTest(case=case):
+                if case == 'unreadable':
+                    self.put('logic/items/opaque.json', '{')
+                elif case == 'rejected':
+                    self.put('logic/items/opaque.json', {})
+                    bp[BLOCK_FILE]['minecraft:block']['components']['minecraft:loot'] = 'loot_tables/missing.json'
+                elif case == 'third declaration':
+                    del bp[BLOCK_FILE]['minecraft:block']['components']['minecraft:loot']
+                    bp['items/duplicate.json'] = bp[ITEM_FILE]
+                write_pack(self.root / 'logic', bp)
+                report = self.cli('family-report', '--family', 'recipe', '--id', recipe_id)
+                recipe, = report['primary']
+                requirements = [row for row in report['unresolved'] if row['target'] == ITEM]
+                if resolution is None:
+                    item, = report['related']
+                    self.assertEqual((item['kind'], item['path']), ('item', ITEM_FILE))
+                    self.assertEqual({(link['from'], link['to'], link['purpose'], link['phase'],
+                                       link['necessity'], link['certainty']) for link in report['links']}, {
+                        (recipe['key'], item['key'], 'recipe_ingredient', 'implementation', 'required', 'proven'),
+                        (recipe['key'], item['key'], 'recipe_unlock', 'validation', 'optional', 'proven'),
+                    })
+                    self.assertEqual(requirements, [])
+                    loot = self.cli('family-report', '--family', 'loot_table')
+                    self.assertEqual((loot['related'], loot['links']), ([], []))
+                    self.assertEqual([(row['purpose'], row['target'], row['resolution']) for row in loot['unresolved']],
+                                     [('loot_entry', ITEM, 'ambiguous')])
+                else:
+                    self.assertEqual((report['related'], report['links']), ([], []))
+                    certainty = 'uncertain' if resolution == 'unknown' else 'proven'
+                    self.assertEqual({(row['purpose'], row['resolution'], row['certainty']) for row in requirements}, {
+                        ('recipe_ingredient', resolution, certainty), ('recipe_unlock', resolution, certainty),
+                    })
 
     def test_exact_selection_preserves_occurrences_and_matches_archive(self):
         self.pack('other', OTHER)

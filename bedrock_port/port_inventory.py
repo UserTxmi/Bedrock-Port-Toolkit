@@ -385,7 +385,10 @@ def _inventory(packs, *, dossier=None) -> dict:
         if other_issues[node["pack_uuid"]] and node["status"] != "blocked":
             node.update(status="blocked", reason=_short("; ".join(other_issues[node["pack_uuid"]])))
 
-    graph = Relations(nodes, closures, unreadable, strict_ids=dossier is not None)
+    # Both entries carry the marker only for a pair accepted by the conversion planner.
+    placer_blocks = {(entry.pack_uuid, entry.source) for entry in effective.planned
+                     if entry.kind == "block" and entry.placer_stack_size is not None}
+    graph = Relations(nodes, closures, unreadable, placer_blocks=placer_blocks, strict_ids=dossier is not None)
     if dossier is not None:
         dossier.update(graph=graph, patterns=patterns, registrations=registrations, scripts=script_report["packs"])
     loot_outputs = defaultdict(dict)
