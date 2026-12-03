@@ -44,16 +44,18 @@ including directories and members of nested `.mcpack` archives. Size limits
 are unchanged: 16 MiB per member and 128 MiB total, using uncompressed ZIP
 member sizes. The top-level archive file also cannot exceed 128 MiB.
 
-Bedrock line comments (`//`) remain accepted only in selected definition
-files: BP animations, animation controllers, entities, items, loot tables
-and spawn rules; RP animations, animation controllers, render controllers,
+Version 0.8.1 accepts Bedrock line comments (`//`) in resource-pack
+`render_controllers/*.json` definitions (including subdirectories), in addition
+to the existing allowlist: BP animations, animation controllers, entities,
+items, loot tables and spawn rules; RP animations and animation controllers;
 and the exact `textures/item_texture.json`, `textures/terrain_texture.json` and
 `textures/flipbook_textures.json` files. Comment-like text inside strings is
 preserved, and duplicate keys and malformed JSON still fail. Block comments
 (`/* … */`) and comments in manifests are not accepted. Resource-pack client
-entity and geometry JSON remain strict even for `//` comments. Issue #9's
-leading block comments still fail to parse: support for them in the affected
-Bedrock definitions has not been verified.
+entity and geometry JSON remain strict even for `//` comments. The new parsing
+support removes the need to strip line comments from render-controller JSON;
+it does not convert render controllers or recover the leading-block-comment
+files reported in [#9](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/9).
 
 The 0.3.1 regression tests exercise `inspect` with a synthetic add-on in
 unpacked, flat `.mcaddon`, and nested `.mcpack` layouts, and check the entry
@@ -82,6 +84,16 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   custom items visible to the recipe's pack. An absent `unlock` emits no
   advancement. Unknown conditions, additional condition fields, and unresolved
   items reject the recipe instead of dropping the requirement.
+- In v0.8.1, `convert` pairs an item with an otherwise supported stateless
+  full block when they are the only two declarations of that ID in the same
+  behavior pack and the item explicitly declares `minecraft:block_placer`
+  with just the same-ID `block` target. The item needs one supported static
+  icon and may set `minecraft:max_stack_size`. Java uses one registered
+  `BlockItem` for the block, with its own inventory model and stack limit;
+  supported item-based recipe unlocks can refer to it without manual wiring
+  ([#20](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/20)). Matching
+  IDs alone do not qualify. Distinct targets, cross-pack pairs, placement
+  restrictions, and stateful or custom shapes still require manual work.
 - Shapeless crafting copies a nonempty Unicode `group` verbatim to Java.
   Java assigns the same recipe display group ID to recipes with the same
   nonempty label, even across recipe namespaces; choose distinct labels if
@@ -150,7 +162,11 @@ loot link does not guarantee drops, counts, or chances; a custom component
 binding does not prove callback execution or side effects. Missing or
 unobserved evidence is not proof of absence. Recipe unlock declarations are
 source facts; supported conversion of simple item unlock alternatives was
-already available in v0.7.5 (#17).
+already available in v0.7.5 (#17). When conversion accepts a same-ID
+block placer and the recipe can see its pack, `plan-port` and `family-report`
+resolve supported recipe item references to the item declaration, not an
+ambiguous item/block pair. Item unlock links remain validation evidence, not
+implementation prerequisites.
 
 Valid empty selections return JSON with `status: no_match` and exit 0;
 `selection.unmatched_ids` lists explicit IDs not found in the snapshot.
@@ -888,13 +904,26 @@ matches, result counts and Java recipe display group IDs, including a shared
 label across different namespaces and an ungrouped control. They do not
 exercise the client recipe-book UI or establish Bedrock parity.
 
+The separate [same-ID placer gate](tests/recipe_metadata_probe_assets/README.md)
+uses the same commands with `tests.test_same_id_placer` in place of
+`tests.recipe_metadata_probe` for `build`, `prepare`, and `check`. It checks
+20 named server GameTests and a production JAR with exactly three unlock
+advancements and no test content. The added cases verify registry identity,
+survival placement and consumption of one item, recipe unlock on obtaining
+the placer, and no unlock from an unrelated item. They do not verify client
+icon rendering, recipe-book UI, or Bedrock gameplay parity.
+
 Keep custom Java and resources in `src/main/java` and `src/main/resources`.
 The toolkit owns `build.gradle`, `settings.gradle`, and the files it records
 under `src/generated/main/` and `src/generated/gametest/` in
 `.bedrock-port-generated.json`. Regenerating updates unchanged generated files
-and removes stale ones; it refuses to
-proceed if generated files were edited or an unowned file conflicts. Do not
-edit the ownership manifest or run concurrent conversions into the same
+and removes stale ones; it refuses to proceed if generated files were edited
+or an unowned file conflicts. Before writing, `convert` rejects any resource
+it would emit under `src/generated/main/resources` when the same relative
+path exists in `src/main/resources`, even if the spelling differs only by
+case. This check does not compare manual resources with GameTest outputs or
+production resources no longer emitted. Do not edit the ownership manifest
+or run concurrent conversions into the same
 project. Keep conversion outputs and add-ons outside the checkout (or in an
 ignored `output/` directory); generated projects include converted assets.
 

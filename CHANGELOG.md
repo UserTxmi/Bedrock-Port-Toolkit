@@ -1,6 +1,37 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.1 (unreleased)
+
+- Convert a supported stateless full block and its explicit same-ID
+  `minecraft:block_placer` item from one behavior pack into a block and one
+  Java `BlockItem`. Preserve the item icon model and stack limit separately
+  from the block visuals, and resolve the item in supported recipe unlocks.
+  Other duplicates, cross-pack pairs, and restricted placers are not converted.
+- Accept `//` comments in resource-pack render-controller JSON. This is
+  parsing support only. Block comments, manifest comments, and comments in
+  resource-pack client entity and geometry definitions still reject.
+- Preserve bounded dry ender chest position records in normal structure
+  conversion. Standalone exports still reject block position data. Ordinary
+  chests, unsupported position payloads, tick queues, and populated secondary
+  layers still reject. Ender chest player inventories are not transferred.
+- Add a separate same-ID placer GameTest and production-JAR gate. Retain the
+  existing recipe metadata gates, expanded Position Lab oracle, and Frontier
+  Survey issue #12 gate.
+
+### Issue dispositions and remaining manual work
+
+| Issue | Disposition and evidence |
+| --- | --- |
+| [#20](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/20) | Fix demonstrated for the reported same-ID reproduction; candidate for closure after release verification. On the same authored input, v0.8.0 emitted neither declaration nor the recipe; the candidate emitted both source declarations, the recipe and its advancement. The independent [Java server probe](tests/recipe_metadata_probe_assets/README.md) passed 20 GameTests and the production JAR check. No hand-written block/item pairing, recipe, or advancement is needed for this supported reproduction. Unsupported variants still need manual porting; client rendering, Bedrock parity, and the original port were not verified. |
+| [#9](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/9) | Leave open. Authored tests show `//`-commented render controllers now pass parsing, removing that preprocessing step only. The reported RealSit leading `/* … */` comments still fail; the fix does not recover those exports or remove manual controller/model integration or runtime validation. |
+| [#4](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/4) | Leave open. [Position Lab](tests/structure_position_probe_assets/README.md) verified ender chest loading, placement, facing and piston immobility in Minecraft Java 26.3 at 0° and 90°. The original templates with these records still hit the secondary-layer gate, so no manual work was shown eliminated on the reporting add-on. Piston behavior differs for ordinary chests; paired chests, tick queues, and unsupported payloads still need manual handling. |
+| [#12](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/12) | Leave open; no new mappings. The [Frontier Java probe](tests/frontier_probe_assets/README.md#issue-12-stage-and-dependent-height-rejection-witness) preserved independent `xyz` placement (47 tuff blocks in the candidate and none in the attachment-disabled control, with no diamond markers in either). `first_pass`, `before_surface_pass`, `final_pass`, and the dependent `xyz` heightmap still need manual porting; neither original add-on placement nor Bedrock equivalence was demonstrated. |
+
+These are issue-level observations, not a sealed release comparison. Publication
+and issue closure remain gated on matched v0.8.0 comparisons, applicable native
+checks, and hosted CI on the exact release candidate.
+
+## 0.8.0
 
 - Add `family-report` for bounded, read-only family dossiers with exact
   repeated-ID selection, source provenance, and proven relationships kept

@@ -41,6 +41,8 @@ class WorkflowProbeTests(unittest.TestCase):
              {"build", "source", "run", "check"}, "--variant"),
             ("Verify recipe metadata with an independent oracle", "recipe_metadata_probe",
              {"build", "prepare", "check"}, None),
+            ("Verify same-ID block placer with an independent oracle", "test_same_id_placer",
+             {"build", "prepare", "check"}, None),
             ("Verify Frontier Survey issue #12 placement boundaries", "frontier_probe",
              {"build", "source", "run", "check"}, "--variant"),
         ):
@@ -67,6 +69,15 @@ class WorkflowProbeTests(unittest.TestCase):
                         self.assertIn(flag, options)
                     if name == "Verify Frontier Survey issue #12 placement boundaries":
                         self.assertEqual(command[command.index("--variant") + 1].removesuffix(";"), "issue12")
+                if module == "test_same_id_placer":
+                    steps_in_order = ['tests.test_same_id_placer build "$scratch/input"',
+                                      'bedrock_port convert "$scratch/input" "$scratch/candidate"',
+                                      'tests.test_same_id_placer prepare "$scratch/candidate" "$scratch/overlay"',
+                                      'gradle --offline', '-p "$scratch/candidate"',
+                                      '-I "$scratch/overlay/overlay.gradle"', 'build runGameTest',
+                                      'tests.test_same_id_placer check "$scratch/candidate"']
+                    offsets = [script.index(step) for step in steps_in_order]
+                    self.assertEqual(offsets, sorted(offsets))
                 if module == "recipe_metadata_probe":
                     steps_in_order = ["tests.recipe_metadata_probe build",
                                       "tools.family_benchmark check recipe-source", "bedrock_port convert",

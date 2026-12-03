@@ -97,6 +97,19 @@ jobs:
             -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
             -Porg.gradle.java.installations.auto-detect=false build runGameTest
           python -B -m tests.recipe_metadata_probe check "$scratch/candidate"
+      - name: Verify same-ID block placer with an independent oracle
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.test_same_id_placer build "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input" "$scratch/candidate"
+          python -B -m tests.test_same_id_placer prepare "$scratch/candidate" "$scratch/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.test_same_id_placer check "$scratch/candidate"
       - name: Verify natural ore generation in fresh Overworld chunks
         timeout-minutes: 12
         shell: bash
