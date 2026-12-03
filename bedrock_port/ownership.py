@@ -224,7 +224,7 @@ def _check_manual_collision(root, directory, relative, kind):
     visit(directory, 0)
 
 
-def write_project(source, output, files, *, registry_paths):
+def write_project(source, output, files):
     """Write a project after checking all known paths, ownership and fingerprints."""
     output = Path(output)
     if ".." in output.parts or (output.anchor and not output.is_absolute()):
@@ -257,8 +257,10 @@ def write_project(source, output, files, *, registry_paths):
     for runtime, path in RUNTIME_HELPERS.values():
         if path in files:
             _check_manual_collision(root, _MANUAL[0], runtime.java_path, "helper")
-    for path in sorted(registry_paths):
-        _check_manual_collision(root, _MANUAL[1], path.removeprefix(f"{GENERATED}/resources/"), "resource")
+    resource_prefix = f"{GENERATED}/resources/"
+    for path in hashes:
+        if path.startswith(resource_prefix):
+            _check_manual_collision(root, _MANUAL[1], path.removeprefix(resource_prefix), "resource")
     directories = set()
     for directory in _GENERATED_ROOTS:
         _check_generated_tree(root, directory, old, directories)

@@ -6,10 +6,40 @@ import tempfile
 import unittest
 
 from bedrock_port.__main__ import main
+from tests import structure_position_probe
 from tests.structure_fixture import encode_structure
+from tests.test_convert import RESOURCES, snapshot as project_snapshot
 
 
 class StructureCollisionTests(unittest.TestCase):
+    def test_manual_structure_nbt_blocks_rotated_refresh_without_writes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            source = root / "position.mcaddon"
+            structure_position_probe.build(source)
+
+            def convert(output, rotation):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = main(["convert", str(source), str(output), "--rotation", rotation])
+                return code, stdout.getvalue(), stderr.getvalue()
+
+            relative = "data/position_lab/structure/layout.nbt"
+            for manual in (relative, "data/Position_Lab/Structure/Layout.NBT"):
+                with self.subTest(manual=manual):
+                    output = root / f"project-{manual == relative}"
+                    code, _, stderr = convert(output, "0")
+                    self.assertEqual((code, stderr), (0, ""))
+                    self.assertTrue((output / RESOURCES / relative).is_file())
+                    path = f"src/main/resources/{manual}"
+                    (output / path).parent.mkdir(parents=True)
+                    (output / path).write_bytes(b"handwritten")
+                    before = project_snapshot(output)
+
+                    result = convert(output, "90")
+                    self.assertEqual(project_snapshot(output), before)
+                    self.assertEqual(result, (1, "", f"error: conflicting generated resource: {path!r}\n"))
+
     def test_authored_templates_with_conflicting_flat_test_paths_convert_and_regenerate(self):
         with tempfile.TemporaryDirectory() as scratch:
             source, output = Path(scratch, "input"), Path(scratch, "output")
@@ -63,6 +93,11 @@ class StructureCollisionTests(unittest.TestCase):
                 registration = (f'register("{path}", test -> '
                                 f'StructureGameTests.checkPlacement(test, "lab:{name}", {dimensions}));')
                 self.assertIn(registration.encode(), files[java])
+            test_relative = f"data/{mod_id}/test_instance/structure/lab/feature/-place.json"
+            manual = f"src/main/resources/{test_relative}"
+            (output / manual).parent.mkdir(parents=True)
+            (output / manual).write_bytes(b"handwritten")
+            files[manual] = b"handwritten"
             self.assertEqual(convert(), (0, stdout, ""))
             self.assertEqual(snapshot(), files)
 

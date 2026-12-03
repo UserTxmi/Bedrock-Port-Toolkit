@@ -207,7 +207,7 @@ def block_loot_location(block_id):
     return f"{namespace}:{loot_name}", f"data/{namespace}/loot_table/{loot_name}.json"
 
 
-def _project_files(entries, registry_paths):
+def _project_files(entries):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
     item_registrations = []
     block_registrations = []
@@ -227,11 +227,6 @@ def _project_files(entries, registry_paths):
     def resource(path, value):
         asset(path, _json(value))
 
-    def native_resources(resources):
-        for path, value in resources.items():
-            resource(path, value)
-            registry_paths.add(f"{GENERATED}/resources/{path}")
-
     resource("fabric.mod.json", {"schemaVersion": 1, "id": "bedrock_port_generated",
         "version": "1.0.0", "name": "Bedrock Port Generated", "environment": "*",
         "entrypoints": {"main": ["bedrockport.generated.GeneratedMod"]},
@@ -250,7 +245,8 @@ def _project_files(entries, registry_paths):
             if (not isinstance(biome, CustomBiomePlan) or biome.status != "planned"
                     or biome.id != entry.id or not isinstance(biome.payload, dict)):
                 raise InputError(f"invalid custom biome plan: {entry.id}")
-            native_resources(biome_resources(biome))
+            for path, value in biome_resources(biome).items():
+                resource(path, value)
             continue
         if kind in ("world_feature", "feature_rule"):
             namespace, name = worldgen_id(entry.id)
@@ -270,21 +266,19 @@ def _project_files(entries, registry_paths):
                     if helper not in files:
                         files[helper] = registered_runtime.java_source.encode()
                         worldgen_registrations.append(f"        {registered_runtime.registration}")
-                path = f"data/{namespace}/worldgen/feature/{name}.json"
+                resource(f"data/{namespace}/worldgen/feature/{name}.json", feature.configured_feature)
                 if feature_type == TEMPLATE_TYPE:
-                    native_resources({path: feature.configured_feature})
                     if feature.template_id != feature.configured_feature.get("template"):
                         raise InputError(f"invalid template reference for configured feature: {entry.id}")
                     template_namespace, template_name = structure_id(feature.template_id)
                     template_paths[feature.template_id] = (
                         f"{GENERATED}/resources/data/{template_namespace}/structure/{template_name}.nbt")
-                else:
-                    resource(path, feature.configured_feature)
             else:
                 rule = entry.world_rule
                 _validate_rule(entry.id, rule)
                 if isinstance(rule, CustomBiomeRulePlan):
-                    native_resources(custom_rule_resources(rule))
+                    for path, value in custom_rule_resources(rule).items():
+                        resource(path, value)
                 else:
                     feature_attachments.append(_attach_feature(entry.id, rule))
                     resource(f"data/{namespace}/worldgen/placed_feature/{name}.json", rule.placed_feature)
@@ -297,12 +291,10 @@ def _project_files(entries, registry_paths):
                           "result": {"id": data["result"], "count": data["count"]}}
             else:
                 recipe = recipe_payload(entry)
-            recipe_path = f"data/{namespace}/recipe/{name}.json"
+            resource(f"data/{namespace}/recipe/{name}.json", recipe)
             advancement = getattr(entry, "recipe_advancement", None)
-            if advancement is None:
-                resource(recipe_path, recipe)
-            else:
-                native_resources({recipe_path: recipe, f"data/{namespace}/advancement/recipes/{name}.json": advancement})
+            if advancement is not None:
+                resource(f"data/{namespace}/advancement/recipes/{name}.json", advancement)
             continue
         if kind not in ("item", "block"):
             raise InputError(f"unsupported planned kind: {kind}")
@@ -375,7 +367,6 @@ def _project_files(entries, registry_paths):
     for identifier, path in template_paths.items():
         if path not in files:
             raise InputError(f"missing Java structure NBT: {identifier}")
-        registry_paths.add(path)
 
     # Base blocks must already be registered when the stair constructor reads their state.
     # Iterate sorted entries in passes to support dependency chains without recursing on input.
@@ -413,11 +404,10 @@ def convert_addon(plan, source, output):
                 raise InputError(f"malformed block position data in {entry.source}: {entry.reason}; "
                                  "output was not changed")
     planned = plan.planned
-    registry_paths = set()
-    files = _project_files(planned, registry_paths)
+    files = _project_files(planned)
     structure_placements = {}
     files.update(gametest_files(plan, structure_placements=structure_placements))
-    write_project(source, output, files, registry_paths=registry_paths)
+    write_project(source, output, files)
     return {"inventory": plan.report(),
             "counts": {"planned": len(planned), "emitted": len(planned),
                        "unsupported": len(plan.entries) - len(planned)},
