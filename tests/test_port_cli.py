@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from bedrock_port.__main__ import main
+from tests.cli_assertions import assert_invalid_rotation
 from tests.fixtures import build
 from tests.port_workflow_fixture import build as build_workflow
 from tests.test_feature_graph import feature, scatter
@@ -286,12 +287,12 @@ class PortCliTests(unittest.TestCase):
         self.assertIn('input --unified [--details] [--family FAMILY]', ' '.join(help_result.stdout.split()))
         result = subprocess.run([sys.executable, '-B', '-m', 'bedrock_port', 'inspect', str(self.source),
                                  '--rotation', '45'], capture_output=True)
-        # argparse changed how numeric choices are quoted in Python 3.13.
-        choice, choices = ('45', '0, 90, 180, 270') if sys.version_info < (3, 13) else (
-            "'45'", "'0', '90', '180', '270'")
-        expected = (f'{expected_usage}{os.linesep}{prog}: error: argument --rotation: '
-                    f'invalid choice: {choice} (choose from {choices}){os.linesep}').encode()
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', expected))
+        self.assertEqual((result.returncode, result.stdout), (2, b''))
+        # Only normalize native line endings; preserve the legacy byte-level contract.
+        stderr = result.stderr.decode('utf-8').replace(os.linesep, '\n')
+        self.assertNotIn('\r', stderr)
+        self.assertEqual(stderr.replace('\n', os.linesep).encode('utf-8'), result.stderr)
+        assert_invalid_rotation(self, stderr, expected_usage, prog)
         self.assertEqual(self.snapshot(), before)
 
     def test_legacy_rotation_and_summary_are_still_available(self):
