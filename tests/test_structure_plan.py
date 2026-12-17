@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from bedrock_port.planner import plan_addon
+from tests.cli_assertions import assert_invalid_rotation
 from tests.fixtures import _bytes, _pack, _uuid, _zip
 from tests.structure_fixture import build, encode_structure
 
@@ -257,9 +258,6 @@ class StructurePlanTests(unittest.TestCase):
                 result = self.cli(command, *args, '--rotation', 45)
                 self.assertEqual((result.returncode, result.stdout), (2, ''))
                 prog = usage.split(' [-h]', 1)[0].removeprefix('usage: ')
-                diagnostic = f'{usage}\n{prog}: error: argument --rotation: invalid choice: '
-                # Python 3.14 quotes integer choices; 3.11–3.13 print them unquoted.
-                self.assertIn(result.stderr, (diagnostic + '45 (choose from 0, 90, 180, 270)\n',
-                                              diagnostic + "'45' (choose from '0', '90', '180', '270')\n"))
+                assert_invalid_rotation(self, result.stderr, usage, prog)
                 self.assertEqual(self.snapshot(), before)
                 self.assertFalse((self.root / 'out').exists())

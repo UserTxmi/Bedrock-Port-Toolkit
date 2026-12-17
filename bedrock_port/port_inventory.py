@@ -15,7 +15,6 @@ from .port_relations import (
     texture_path, world_references,
 )
 from .reader import InputError, read_addon, read_definition_json
-from .script_report import analyze_script_packs
 from .shape_evidence import stair_candidate, stair_geometry, straight_stair_tread
 from .structure_codec import StructureError, decode_mcstructure
 
@@ -272,6 +271,13 @@ def _texture_links(graph, node, document, atlas_entries):
             graph.add(node, target, evidence | {"texture": target_path})
         else:
             graph.unresolved(node, target_path, ("texture",), resolution, evidence)
+
+
+def analyze_script_packs(packs):
+    # Keep the script analyzer out of unrelated CLI commands' startup path.
+    from .script_report import analyze_script_packs as analyze
+
+    return analyze(packs)
 
 
 def unified_inventory(input_path) -> dict:

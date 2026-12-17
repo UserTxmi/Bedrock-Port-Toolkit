@@ -27,7 +27,8 @@ have `status: unsupported` and a reason; they can be `manual` or `unsupported`
 in `compatibility`. The legacy `counts.unsupported` counts all non-emitted
 entries; use `compatibility_totals` for the three-way breakdown. Invalid or
 unreadable inputs exit with an error. `convert` writes a Fabric project to a
-separate directory and does not run Gradle.
+separate directory and does not run Gradle. To build and test the generated
+project in Minecraft, see [Validate original fixtures](#validate-original-fixtures).
 
 Behavior and resource packs can use manifest format 2 or 3, including mixed
 formats in one add-on. Pack dependencies match by UUID and exact version:
@@ -830,8 +831,10 @@ a nearby-site search, branchless tree generation, or private add-on coverage.
 
 ## Validate original fixtures
 
-With Java 25 and Gradle 9.8.2 installed, run these commands from the checkout
-root to validate the original content fixtures:
+From a source checkout, start with `python -B -m unittest discover`. The
+[Ubuntu CI workflow](.github/workflows/ci.yml) runs this suite with Python
+3.11 before installing Java. To reproduce its Fabric checks, use a Temurin 25
+JDK and Gradle 9.8.2. Run the following from the checkout root:
 
 ```sh
 python -B -m tests.fixtures output/fixtures
@@ -855,6 +858,15 @@ run `gradle -p output/enamelworks runClient` (substitute either other project
 as needed). Passing server tests does not validate visuals. The converter
 reports but does not preserve Bedrock creative menu category, group, or
 visibility metadata.
+
+On a restricted cloud runner, check where validation stopped:
+
+- If Loom reports `Operation not permitted` while checking Unix-domain sockets,
+  project configuration failed before the GameTests ran. Rerun on a runner
+  that permits those sockets; successful Python conversion alone is not a pass.
+- If a standalone Minecraft server stops at the [EULA](https://www.minecraft.net/en-us/eula)
+  prompt, no test world has loaded. Starting that server is not a substitute
+  for the fixture GameTests above.
 
 To validate Structure Lab in fresh output directories at both CI rotations:
 
