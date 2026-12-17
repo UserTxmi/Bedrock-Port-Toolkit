@@ -23,6 +23,40 @@ _ADVANCED_NAMES = (
 _ADVANCED_CASES = tuple(f'<testcase name="bedrock_port_gametest:{name}"/>' for name in _ADVANCED_NAMES)
 
 
+class WorkflowTriggerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        cls.workflow = path.read_text(encoding="utf-8")
+
+    def test_full_ci_targets_main_tags_and_manual_runs(self):
+        # The test suite uses only the standard library; check the small YAML header.
+        events = re.search(r"^on:\n((?:^  [^\n]+\n)+)", self.workflow, re.M)
+        self.assertIsNotNone(events)
+        self.assertEqual(events.group(1).splitlines(), [
+            "  push:",
+            "    branches: [main]",
+            "    tags: ['**']",
+            "  pull_request:",
+            "    branches: [main]",
+            "  workflow_dispatch:",
+        ])
+
+    def test_only_first_attempts_of_the_same_pr_can_cancel_runs(self):
+        block = re.search(r"^concurrency:\n((?:^  [^\n]+\n)+)", self.workflow, re.M)
+        self.assertIsNotNone(block)
+        self.assertIn(
+            "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' "
+            "&& format('pr-{0}', github.event.pull_request.number) "
+            "|| format('run-{0}-{1}', github.run_id, github.run_attempt) }}",
+            " ".join(block.group(1).split()),
+        )
+        self.assertIn(
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
+            block.group(1).splitlines(),
+        )
+
+
 class WorkflowProbeTests(unittest.TestCase):
     def test_added_probe_steps_use_discoverable_commands_and_valid_bash(self):
         root = Path(__file__).resolve().parents[1]
