@@ -1,8 +1,7 @@
 # Pixel Kiln: observe the generated item's glint on a native client
 
-This **opt-in** diagnostic targets Minecraft Java 26.3 and the matching generated Fabric
-project. It does not run by default. Passing the Python tests alone does not demonstrate
-visible glint. Use a disposable Linux runner with Java 25, Gradle 9.8.2, Xvfb/xauth
+This native CI check targets Minecraft Java 26.3 and the matching generated Fabric
+project. Passing the Python tests alone does not demonstrate visible glint. Use a disposable Linux runner with Java 25, Gradle 9.8.2, Xvfb/xauth
 and Mesa (the same environment as the existing client probes). No player account,
 personal computer or external game server is required. The generated project must
 include both Pixel Kiln items; the pre-feature converter intentionally omitted bright.
@@ -34,8 +33,9 @@ LIBGL_ALWAYS_SOFTWARE=1 timeout 5m xvfb-run -a -s '-screen 0 1280x720x24' \
 python -B -m tests.item_glint_probe check "$GLINT_PROBE_FRAMES"
 ```
 
-Keep both logs, the 21 original full screenshots from the generated project's game-test
-run and the 21 P6 crops in `frames/` with the converter commit and Java/Fabric versions.
+Keep both logs, the 22 full PNGs in `evidence/screenshots/`, the 22 P6 crops and
+`camera.tsv` in `evidence/frames/`, plus the converter commit and Java/Fabric versions.
+CI retains the render evidence as `item-glint-evidence`, including on a failed check.
 Do not mix different runs. The check can be rerun on saved crops; it cannot authenticate
 their origin. Game-test or Gradle failure invalidates the run regardless of any files
 left behind. Neither warm-only success nor the server-side `hasFoil()` proves rendering.
@@ -58,11 +58,16 @@ this order, it captures:
 
 The client checks that both registered items exist and their default stacks are not
 enchanted. Each state uses the same item count, position, fully lit model and camera.
-It captures five frames with uneven delays (3, 7, 11, 5, 13 ticks).
-Fixed 64×64 RGB samples cover the central square (one third of the shorter framebuffer
+HUD, view bobbing and dynamic FOV are disabled in this disposable client. The camera
+uses a fixed FOV, the scene holds daylight and weather steady, and mob spawning is off.
+It captures five 854×480 frames per state with uneven delays (3, 7, 11, 5, 13 ticks),
+then removes the display for a final empty reference. Camera position, angles and FOV
+are recorded for diagnosis. Fixed 64×64 RGB samples cover the central square (one third of the shorter framebuffer
 dimension). Python finds the orange icon only where the empty reference differed,
-discards its border, checks the outer background for camera movement and requires the
-negative controls to stay stable. It measures spatially nonuniform changes of
+discards its border, compares every outer guard sample to the first empty reference
+and checks the whole crop in the two empty references for scene drift. The negative
+controls must stay stable. Guard errors identify the failing frame, changed-pixel count
+and bounds without presuming camera motion was the cause. It measures spatially nonuniform changes of
 blue-minus-green over time on the known orange pixels. A static paint job and
 uniform pulsing are not enough. The candidate must clear absolute lower bounds
 and reach at least a quarter of the positive control's measured response.

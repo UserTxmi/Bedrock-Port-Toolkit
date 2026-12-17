@@ -28,6 +28,8 @@ def frame(kind, t):
                 color = (BASE[0] + strength // 3, BASE[1], BASE[2] + strength)
             if kind == "unstable" and y < 4:
                 color = (70, 69, 63)
+            if kind == "unstable-center" and 20 <= x < 28 and 20 <= y < 28:
+                color = (70, 69, 63)
             raw.extend(color)
     return bytes(raw)
 
@@ -37,7 +39,8 @@ class ItemGlintPixelsTest(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.frames = Path(tmp.name)
-        (self.frames / "empty.ppm").write_bytes(frame("empty", 0))
+        for label in ("empty", "empty-end"):
+            (self.frames / f"{label}.ppm").write_bytes(frame("empty", 0))
         for label, effect in (("chip", "plain"), ("positive", "moving"),
                               ("removed", "plain"), ("bright", "moving")):
             self.replace(label, effect)
@@ -75,7 +78,17 @@ class ItemGlintPixelsTest(unittest.TestCase):
 
     def test_background_change_invalidates_measurement(self):
         self.replace("bright", "unstable")
-        with self.assertRaisesRegex(ValueError, "inconclusive: camera or background"):
+        with self.assertRaisesRegex(ValueError, r"changed at bright-0 guard: 256/960.*x=0\.\.63, y=0\.\.3"):
+            check(self.frames)
+
+    def test_end_reference_catches_drift_in_the_middle_outside_the_guard(self):
+        raw = bytearray(frame("empty", 0))
+        changed = frame("unstable-center", 0)
+        for y in range(20, 28):
+            i = len(HEADER) + 3 * (y * SIDE + 20)
+            raw[i:i + 24] = changed[i:i + 24]
+        (self.frames / "empty-end.ppm").write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, r"changed at empty-end vs empty: 64/4096.*y=20\.\.27"):
             check(self.frames)
 
     def test_no_chip_or_missing_sequence_does_not_pass(self):

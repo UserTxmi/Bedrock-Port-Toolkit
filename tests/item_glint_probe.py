@@ -56,6 +56,17 @@ def _distance(p, q):
     return max(abs(a - b) for a, b in zip(p, q))
 
 
+def _require_stable(frame, base, region, label):
+    changed = [i for i in region if _distance(frame[i], base[i]) > 8]
+    if len(changed) > len(region) // 100:
+        x, y = zip(*((i % SIDE, i // SIDE) for i in changed))
+        raise ValueError(
+            f"inconclusive: camera or background changed at {label}: "
+            f"{len(changed)}/{len(region)} pixels differ (limit {len(region) // 100}); "
+            f"bounds x={min(x)}..{max(x)}, y={min(y)}..{max(y)}"
+        )
+
+
 def _scores(frames, base, mask):
     # Blue-minus-green relative to the same ordinary pixel isolates the purple
     # layer from scalar luminance changes on this known orange, static icon.
@@ -85,10 +96,10 @@ def check(directory):
     rim = [i for i in points if min(i % SIDE, i // SIDE, SIDE - 1 - i % SIDE, SIDE - 1 - i // SIDE) < 4]
     if orange.intersection(rim):
         raise ValueError("inconclusive: the icon reaches the guard region")
-    for group in frames.values():
-        for f in group:
-            if sum(_distance(f[i], empty[i]) > 8 for i in rim) > len(rim) // 100:
-                raise ValueError("inconclusive: camera or background changed")
+    for label, group in frames.items():
+        for idx, f in enumerate(group):
+            _require_stable(f, empty, rim, f"{label}-{idx} guard")
+    _require_stable(_read(directory / "empty-end.ppm"), empty, points, "empty-end vs empty")
     for label in ("positive", "bright"):
         for f in frames[label]:
             orange_base = sum(f[i][0] >= 65 and f[i][0] > f[i][1] + 12 for i in mask)

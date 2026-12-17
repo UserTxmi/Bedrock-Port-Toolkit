@@ -10,6 +10,8 @@ import java.nio.file.StandardOpenOption;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState.SelectedGameMode;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -30,7 +32,18 @@ public final class GlintCapture implements FabricClientGameTest {
     // Keep Fabric's full screenshots as primary evidence. Python checks uniformly
     // sampled RGB pixels, not a colour count or a success bit supplied by the client.
     private static void capture(ClientGameTestContext context, Path frames, String label) throws IOException {
-        BufferedImage img = ImageIO.read(context.takeScreenshot("glint-" + label).toFile());
+        String pose = context.computeOnClient(client -> {
+            if (client.gui.screen() != null || client.gui.overlay() != null || !client.gui.hud.isHidden()) {
+                throw new AssertionError(label + ": expected an unobstructed world render");
+            }
+            var camera = client.gameRenderer.mainCamera();
+            return label + "\t" + camera.position() + "\t" + camera.yRot()
+                + "\t" + camera.xRot() + "\t" + camera.getFov() + "\n";
+        });
+        Files.writeString(frames.resolve("camera.tsv"), pose, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        var screenshot = TestScreenshotOptions.of("glint-" + label)
+            .withSize(854, 480).withDestinationDir(frames.getParent().resolve("screenshots"));
+        BufferedImage img = ImageIO.read(context.takeScreenshot(screenshot).toFile());
         if (img == null) throw new IOException("screenshot is not an image");
         int span = Math.min(img.getWidth(), img.getHeight()) / 3;
         if (span < SIDE) throw new IOException("framebuffer too small");
@@ -63,6 +76,12 @@ public final class GlintCapture implements FabricClientGameTest {
         }).create()) {
             Files.createDirectory(frames); // Refuse to mix frames from different runs.
             context.runOnClient(client -> {
+                // Test-only view settings. Do not disable glint or freeze animation ticks.
+                if (!client.gui.hud.isHidden()) client.gui.hud.toggle();
+                client.options.setCameraType(CameraType.FIRST_PERSON);
+                client.options.bobView().set(false);
+                client.options.fov().set(70);
+                client.options.fovEffectScale().set(0.0);
                 for (String id : new String[]{"pixelkiln:chip", "pixelkiln:bright"}) {
                     var item = BuiltInRegistries.ITEM.getValue(Identifier.parse(id));
                     if (item == null || !id.equals(BuiltInRegistries.ITEM.getKey(item).toString())
@@ -74,7 +93,11 @@ public final class GlintCapture implements FabricClientGameTest {
             var server = world.getServer();
             server.runCommand("time set noon");
             server.runCommand("weather clear");
-            server.runCommand("fill -4 -60 -2 4 -55 -2 minecraft:black_concrete");
+            server.runCommand("gamerule minecraft:advance_time false");
+            server.runCommand("gamerule minecraft:advance_weather false");
+            server.runCommand("gamerule minecraft:spawn_mobs false");
+            // Cover more than the field of view; the floor cannot alter the visible backdrop.
+            server.runCommand("fill -7 -64 -2 7 -50 -2 minecraft:black_concrete");
             server.runCommand("tp @p 0.5 -60 4.5 180 0");
             server.runCommand("summon minecraft:item_display 0.5 -58.38 0.5 "
                 + "{Tags:['bpt_glint'],item_display:'fixed',billboard:'fixed',brightness:{block:15,sky:15}}");
@@ -93,6 +116,10 @@ public final class GlintCapture implements FabricClientGameTest {
                     capture(context, frames, state.label() + "-" + i);
                 }
             }
+            server.runCommand("kill @e[type=minecraft:item_display,tag=bpt_glint,limit=1]");
+            world.getConnection().waitForClientboundPackets();
+            context.waitTicks(10);
+            capture(context, frames, "empty-end");
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
