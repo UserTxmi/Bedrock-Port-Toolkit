@@ -44,8 +44,8 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", f"error: {message}\n"))
 
     def test_both_fixtures_emit_only_the_planned_content(self):
-        for source, namespace, title, unsupported in (
-            (self.directory, "claylab", "Clay Lab", 0), (self.archive, "pixelkiln", "Pixel Kiln", 4)
+        for source, namespace, title, emitted, unsupported in (
+            (self.directory, "claylab", "Clay Lab", 3, 0), (self.archive, "pixelkiln", "Pixel Kiln", 5, 2)
         ):
             with self.subTest(source=source.name):
                 out = self.output / namespace
@@ -54,7 +54,7 @@ class ConvertTests(unittest.TestCase):
                 self.assertEqual((inventory.returncode, inventory.stderr), (0, ""))
                 expected = json.loads(inventory.stdout)
                 self.assertEqual(report, {"inventory": expected,
-                    "counts": {"planned": 3, "emitted": 3, "unsupported": unsupported},
+                    "counts": {"planned": emitted, "emitted": emitted, "unsupported": unsupported},
                     "emitted": [{"type": e["type"], "id": e["id"]}
                                 for e in expected["entries"] if e["status"] == "planned"]})
 
@@ -91,6 +91,14 @@ class ConvertTests(unittest.TestCase):
                                 archive.read("Bundles/Studio.mcpack"))) as pack:
                             original = pack.read(f"textures/art/{name}.png")
                     self.assertEqual(texture, original)
+                pixel_paths = {
+                    f"{INSTANCES}/item/{namespace}/bright.json",
+                    f"{INSTANCES}/recipe_shapeless/{namespace}/bright_recipe.json",
+                    f"{RESOURCES}/{data}/recipe/bright_recipe.json",
+                    f"{RESOURCES}/{assets}/models/item/bright.json",
+                    f"{RESOURCES}/{assets}/items/bright.json",
+                    f"{RESOURCES}/{assets}/textures/item/bright.png",
+                } if namespace == "pixelkiln" else set()
                 self.assertEqual(set(snapshot(out)), {LEDGER, "settings.gradle", "build.gradle", JAVA,
                     GAMETEST_JAVA, f"{GAMETEST_RESOURCES}/fabric.mod.json",
                     f"{INSTANCES}/item/{namespace}/chip.json", f"{INSTANCES}/block/{namespace}/tile.json",
@@ -100,7 +108,7 @@ class ConvertTests(unittest.TestCase):
                         f"{assets}/lang/en_us.json", f"{assets}/blockstates/tile.json",
                         f"{assets}/models/block/tile.json", f"{assets}/models/item/chip.json",
                         f"{assets}/items/chip.json", f"{assets}/items/tile.json",
-                        f"{assets}/textures/item/chip.png", f"{assets}/textures/block/tile.png"))})
+                        f"{assets}/textures/item/chip.png", f"{assets}/textures/block/tile.png"))} | pixel_paths)
                 java = (out / JAVA).read_text(encoding="utf-8")
                 self.assertIn(f'registerItem("{namespace}", "chip", 64);', java)
                 self.assertIn(f'registerBlock("{namespace}", "tile");', java)

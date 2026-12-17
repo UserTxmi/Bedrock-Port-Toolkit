@@ -24,6 +24,8 @@ _LOCALE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
 _TYPES = {"items": ("item",), "blocks": ("block",),
           "recipes": ("recipe_shaped", "recipe_shapeless", "recipe_furnace")}
 _COMPATIBILITY = ("automatic", "manual", "unsupported")
+_SIMPLE_ITEM_COMPONENTS = {"minecraft:icon", "minecraft:max_stack_size"}
+_ITEM_FORMAT = re.compile(r"1\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})")
 
 
 @dataclass(frozen=True)
@@ -402,6 +404,17 @@ def _language(raw):
     return values
 
 
+def _forced_item_glint(components, format_version):
+    # Only the documented literal true, on the already-supported simple item subset.
+    # In particular, Java false would suppress ordinary enchanted items' native foil.
+    if components.get("minecraft:glint") is not True:
+        return False
+    if components.keys() - (_SIMPLE_ITEM_COMPONENTS | {"minecraft:glint"}):
+        return False
+    version = _ITEM_FORMAT.fullmatch(format_version)
+    return version is not None and tuple(map(int, version.groups())) >= (20, 30)
+
+
 def _entity(definition, packs, resources, *, same_id_placer=False):
     kind, body = definition.kind, definition.body
     fields = {"description", "components"}
@@ -425,7 +438,10 @@ def _entity(definition, packs, resources, *, same_id_placer=False):
             return definition.entry(reason="; ".join(equipment.reasons), manual=True)
         if equipment is not None and equipment.status == "not_applicable":
             equipment = None
-            _fields(components, {"minecraft:icon", "minecraft:max_stack_size"}, "components")
+            if _forced_item_glint(components, definition.document["format_version"]):
+                data["glint"] = True
+            else:
+                _fields(components, _SIMPLE_ITEM_COMPONENTS, "components")
         icon = components.get("minecraft:icon")
         if isinstance(icon, dict):
             icon = _fields(icon, {"textures"}, "icon fields")

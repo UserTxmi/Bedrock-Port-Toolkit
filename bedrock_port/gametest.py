@@ -122,7 +122,7 @@ public final class GeneratedGameTests implements ModInitializer {
         test.succeed();
     }
 
-    private static void checkEquipment(GameTestHelper test, String id, int stackSize, int durability,
+%s    private static void checkEquipment(GameTestHelper test, String id, int stackSize, int durability,
                                        Integer damage, EquipmentSlot slot) {
         var stack = new ItemStack(item(test, id));
         test.assertValueEqual(stack.getMaxStackSize(), stackSize, "Stack limit for " + id);
@@ -240,7 +240,7 @@ public final class GeneratedGameTests implements ModInitializer {
         var result = match.value().assemble(input);
         test.assertTrue(result.is(item(test, resultId)), "Wrong recipe result for " + id);
         test.assertValueEqual(result.getCount(), expectedCount, "Recipe result count for " + id);
-        test.succeed();
+%s        test.succeed();
     }
 
     private static void checkSmelting(GameTestHelper test, String id, String ingredientId, String resultId,
@@ -269,6 +269,30 @@ public final class GeneratedGameTests implements ModInitializer {
 """
 
 
+_GLINT_CHECK = """\
+    private static void checkGlintItem(GameTestHelper test, String id, int stackSize, boolean expected) {
+        var stack = new ItemStack(item(test, id));
+        test.assertValueEqual(stack.getMaxStackSize(), stackSize, "Stack limit for " + id);
+        assertGlint(test, id, stack, expected);
+        test.succeed();
+    }
+
+    private static void assertGlint(GameTestHelper test, String id, ItemStack stack, boolean expected) {
+        var override = stack.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE);
+        test.assertTrue(expected ? Boolean.TRUE.equals(override) : override == null, "Glint component for " + id);
+        test.assertValueEqual(stack.hasFoil(), expected, "Glint behavior for " + id);
+        test.assertTrue(!stack.isEnchanted(), "Glint must not enchant " + id);
+    }
+
+"""
+
+_GLINT_RECIPE_CHECK = """\
+        if (Boolean.TRUE.equals(new ItemStack(item(test, resultId)).get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE))) {
+            assertGlint(test, id, result, true);
+        }
+"""
+
+
 def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]:
     """Return server GameTest files and optionally collect per-structure placement status."""
     files = {}
@@ -284,7 +308,9 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
         "depends": {"bedrock_port_generated": "*", "fabric-gametest-api-v1": "*"}})
 
     # Registry resources and biome attachment do not prove natural generation.
-    entries = (entry for entry in plan.planned if entry.kind not in ("biome", "world_feature", "feature_rule"))
+    planned = plan.planned
+    has_glint = any(entry.kind == "item" and entry.data.get("glint") is True for entry in planned)
+    entries = (entry for entry in planned if entry.kind not in ("biome", "world_feature", "feature_rule"))
     for entry in sorted(entries, key=lambda entry: (entry.kind, entry.id)):
         kind = entry.kind
         data = entry.data
@@ -306,7 +332,11 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
         elif kind == "item":
             equipment = equipment_payload(entry)
             if equipment is None:
-                call = f'checkItem(test, "{entry.id}", {data["stack_size"]})'
+                if has_glint and getattr(entry, "placer_stack_size", None) is None:
+                    glint = "true" if data.get("glint") is True else "false"
+                    call = f'checkGlintItem(test, "{entry.id}", {data["stack_size"]}, {glint})'
+                else:
+                    call = f'checkItem(test, "{entry.id}", {data["stack_size"]})'
             else:
                 kind = "item_equipment"
                 damage = "null" if equipment.damage_bonus is None else equipment.damage_bonus
@@ -365,5 +395,6 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
 
     java_path = _ENTRYPOINT.replace(".", "/")
     files[f"{GAMETEST_ROOT}/java/{java_path}.java"] = (
-        _JAVA % ("\n".join(registrations), GAMETEST_MOD_ID)).encode()
+        _JAVA % ("\n".join(registrations), GAMETEST_MOD_ID,
+                 _GLINT_CHECK if has_glint else "", _GLINT_RECIPE_CHECK if has_glint else "")).encode()
     return files

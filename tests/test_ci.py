@@ -73,6 +73,8 @@ class WorkflowProbeTests(unittest.TestCase):
              {"build", "run", "check"}, "--goals"),
             ("Verify Frontier Survey random and default orientation", "frontier_probe",
              {"build", "source", "run", "check"}, "--variant"),
+            ("Verify native item glint in the Minecraft client", "item_glint_probe",
+             {"prepare", "check"}, None),
             ("Verify recipe metadata with an independent oracle", "recipe_metadata_probe",
              {"build", "prepare", "check"}, None),
             ("Verify same-ID block placer with an independent oracle", "test_same_id_placer",
@@ -169,10 +171,43 @@ class BuildVerificationTests(unittest.TestCase):
                          (0, f"{namespace}: verified {count} GameTests and the production JAR.\n", ""))
         self.assertEqual([path.read_bytes() if path.exists() else None for path in (self.report, self.jar)], before)
 
-    def test_valid_report_and_jar_for_each_fixture(self):
+    @staticmethod
+    def pixel_cases():
+        legacy = tuple(case.replace("claylab", "pixelkiln") for case in _CASES)
+        return (*legacy,
+                '<testcase name="bedrock_port_gametest:item/pixelkiln/bright"/>',
+                '<testcase name="bedrock_port_gametest:recipe_shapeless/pixelkiln/bright_recipe"/>')
+
+    def test_clay_lab_verifies_three_games_and_production_jar(self):
         self.verify()
-        self.write_report(*(case.replace("claylab", "pixelkiln") for case in reversed(_CASES)))
-        self.verify(namespace="pixelkiln")
+
+    def test_pixel_kiln_verifies_five_games_and_production_jar(self):
+        self.write_report(*reversed(self.pixel_cases()), nested=True)
+        self.verify(namespace="pixelkiln", count=5)
+
+    def test_pixel_kiln_requires_exact_named_cases(self):
+        cases = self.pixel_cases()
+        for label, report in (
+            ("historical three", cases[:3]),
+            ("missing bright", (*cases[:3], cases[4])),
+            ("missing bright recipe", cases[:4]),
+            ("duplicated bright", (*cases, cases[3])),
+            ("duplicated bright recipe", (*cases, cases[4])),
+        ):
+            with self.subTest(label=label):
+                self.write_report(*report, nested=True)
+                self.verify(f"{_REPORT}: expected exactly the five Pixel Kiln GameTests for pixelkiln",
+                            namespace="pixelkiln")
+
+    def test_pixel_kiln_requires_both_glint_cases_to_pass(self):
+        cases = self.pixel_cases()
+        for i in (3, 4):
+            for tag in ("failure", "error", "skipped"):
+                with self.subTest(case=cases[i], outcome=tag):
+                    failed = cases[i].replace("/>", f"><{tag}/></testcase>")
+                    self.write_report(*cases[:i], failed, *cases[i + 1:], nested=True)
+                    name = cases[i].split('"')[1]
+                    self.verify(f"{_REPORT}: {name} did not pass", namespace="pixelkiln")
 
     def test_advanced_fixture_verifies_eight_games_and_production_jar(self):
         self.write_report(*reversed(_ADVANCED_CASES), nested=True)

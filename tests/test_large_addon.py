@@ -87,12 +87,16 @@ class LargeAddonTests(unittest.TestCase):
             "entries": [{**entry, "source": entry["source"].replace("/", ".mcpack!", 1)}
                         for entry in expected["entries"]],
         })
-        self.assertEqual(expected["compatibility_totals"], {"automatic": 3, "manual": 0, "unsupported": 5})
+        self.assertEqual(expected["compatibility_totals"], {"automatic": 5, "manual": 0, "unsupported": 3})
         entries = {entry["id"]: entry for entry in expected["entries"] if entry["id"] is not None}
         self.assertEqual((entries["large:chip"]["status"], entries["large:chip"]["compatibility"]),
                          ("planned", "automatic"))
-        self.assertEqual((entries["large:bright"]["status"], entries["large:bright"]["reason"]),
-                         ("unsupported", "unsupported components: minecraft:glint"))
+        self.assertEqual((entries["large:bright"]["status"], entries["large:bright"]["compatibility"]),
+                         ("planned", "automatic"))
+        self.assertIs(entries["large:bright"]["data"]["glint"], True)
+        self.assertEqual(entries["large:bright_recipe"]["status"], "planned")
+        self.assertEqual(entries["large:marked"]["reason"], "unsupported components: tag:marked")
+        self.assertEqual(entries["large:marked_recipe"]["reason"], "unresolved recipe item: large:marked")
         script = next(entry for entry in expected["entries"] if entry["source"] == "Scripts/scripts/main.js")
         self.assertEqual((script["status"], script["reason"]), ("unsupported", "unsupported data content: scripts"))
         packs = {pack["source"]: pack for pack in expected["packs"]}

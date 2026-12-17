@@ -248,6 +248,45 @@ jobs:
             if [[ -f "$scratch/evidence/client.log" ]]; then tail -n 120 "$scratch/evidence/client.log"; fi
             exit 1
           fi
+      - name: Verify native item glint in the Minecraft client
+        id: item_glint_client
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/item-glint.XXXXXX")
+          printf 'path=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
+          export GLINT_PROBE_ASSETS="$PWD/tests/item_glint_assets"
+          export GLINT_PROBE_FRAMES="$scratch/evidence/frames"
+          python -B -m tests.fixtures "$scratch/fixtures"
+          python -B -m bedrock_port convert "$scratch/fixtures/pixel-kiln.mcaddon" "$scratch/candidate"
+          python -B -m tests.item_glint_probe prepare "$scratch/candidate" "$scratch/evidence"
+          args=(--no-daemon --max-workers=2 --console=plain -p "$scratch/evidence/project"
+                -I "$GLINT_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g
+                -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false
+                -Porg.gradle.java.installations.auto-detect=false)
+          if ! timeout 4m gradle "${args[@]}" -PwarmItemGlintOnly runClient > "$scratch/warm.log" 2>&1; then
+            tail -100 "$scratch/warm.log"
+            exit 1
+          fi
+          if ! LIBGL_ALWAYS_SOFTWARE=1 timeout 5m xvfb-run -a -s '-screen 0 1280x720x24' \
+              gradle --offline "${args[@]}" runClient > "$scratch/client.log" 2>&1; then
+            tail -120 "$scratch/client.log"
+            exit 1
+          fi
+          python -B -m tests.item_glint_probe check "$GLINT_PROBE_FRAMES"
+      - name: Retain native item glint evidence
+        if: ${{ always() && steps.item_glint_client.outputs.path != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: item-glint-evidence
+          path: |
+            ${{ steps.item_glint_client.outputs.path }}/warm.log
+            ${{ steps.item_glint_client.outputs.path }}/client.log
+            ${{ steps.item_glint_client.outputs.path }}/evidence/frames/
+            ${{ steps.item_glint_client.outputs.path }}/evidence/screenshots/
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Verify signed face UVs and two-clock playback with Prism
         shell: bash
         run: |

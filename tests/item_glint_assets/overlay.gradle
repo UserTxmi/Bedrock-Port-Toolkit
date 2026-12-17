@@ -1,0 +1,39 @@
+// Apply only to the disposable generated project. Never package the observer in the mod.
+gradle.rootProject { project ->
+    project.pluginManager.withPlugin('net.fabricmc.fabric-loom') {
+        def assets = new File(System.getenv('GLINT_PROBE_ASSETS'))
+        def probe = project.sourceSets.create('itemGlintProbe') {
+            java.setSrcDirs([new File(assets, 'java')])
+            resources.setSrcDirs([new File(assets, 'resources')])
+            compileClasspath += project.sourceSets.main.output + project.sourceSets.main.compileClasspath
+            runtimeClasspath += project.sourceSets.main.runtimeClasspath
+        }
+        project.dependencies.add(probe.implementationConfigurationName,
+            project.extensions.getByName('fabricApi').module('fabric-client-gametest-api-v1', '0.167.0+26.3'))
+        // Same prewarming pattern as the existing client checks. Resolve the
+        // JavaExec inputs without launching Minecraft; the real run is offline.
+        if (project.hasProperty('warmItemGlintOnly')) {
+            project.tasks.withType(org.gradle.api.tasks.JavaExec).configureEach { task ->
+                if (task.name == 'runClient') task.onlyIf {
+                    task.classpath.files
+                    task.jvmArgumentProviders.each { it.asArguments() }
+                    task.argumentProviders.each { it.asArguments() }
+                    return false
+                }
+            }
+        }
+        project.extensions.getByName('loom').with {
+            mods.create('bedrock_port_glint_probe') { sourceSet probe }
+            runs.named('client') {
+                source probe
+                runDir 'probe-client'
+                ideConfigGenerated false
+                vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4'
+                property 'fabric.client.gametest', 'true'
+                property 'fabric.client.gametest.modid', 'bedrock_port_glint_probe'
+                property 'fabric.client.gametest.testModResourcesPath', new File(assets, 'resources').absolutePath
+                property 'bedrockport.glint.frames', System.getenv('GLINT_PROBE_FRAMES')
+            }
+        }
+    }
+}
