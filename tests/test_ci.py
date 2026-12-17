@@ -1,4 +1,6 @@
+import itertools
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -6,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zipfile
 
@@ -29,16 +32,16 @@ class WorkflowTriggerTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
         cls.workflow = path.read_text(encoding="utf-8")
 
-    def test_full_ci_targets_main_tags_and_manual_runs(self):
+    def test_full_ci_targets_main_roadmap_tags_and_manual_runs(self):
         # The test suite uses only the standard library; check the small YAML header.
         events = re.search(r"^on:\n((?:^  [^\n]+\n)+)", self.workflow, re.M)
         self.assertIsNotNone(events)
         self.assertEqual(events.group(1).splitlines(), [
             "  push:",
-            "    branches: [main]",
+            "    branches: [main, development/roadmap]",
             "    tags: ['**']",
             "  pull_request:",
-            "    branches: [main]",
+            "    branches: [main, development/roadmap]",
             "  workflow_dispatch:",
         ])
 
@@ -55,6 +58,57 @@ class WorkflowTriggerTests(unittest.TestCase):
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
             block.group(1).splitlines(),
         )
+
+
+class WorkflowJobTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        workflow = path.read_text(encoding="utf-8")
+        # Read only the small job envelope; native step scripts are tested separately.
+        jobs = workflow.split("\njobs:\n", 1)[1]
+        sections = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        cls.jobs = dict(zip(sections[1::2], sections[2::2]))
+
+    def test_workers_run_independently_and_the_suite_runs_once(self):
+        self.assertEqual(set(self.jobs), {"python", "fabric", "verify"})
+        for job in ("python", "fabric"):
+            with self.subTest(job=job):
+                worker = self.jobs[job]
+                self.assertNotRegex(worker, r"(?m)^    (?:needs|if):")
+                self.assertNotIn("continue-on-error:", worker)
+                self.assertIn("persist-credentials: false", worker)
+                self.assertIn("python-version: '3.11'", worker)
+        self.assertEqual(self.jobs["python"].count("- run: python -B -m unittest discover"), 1)
+        self.assertNotIn("unittest discover", self.jobs["fabric"])
+        self.assertNotIn("setup-gradle", self.jobs["python"])
+        for marker in ("setup-gradle", "build runGameTest", "xvfb-run"):
+            self.assertIn(marker, self.jobs["fabric"])
+
+    def test_gate_requires_both_jobs_even_after_failure_or_skip(self):
+        gate = self.jobs["verify"]
+        for line in ("    needs: [python, fabric]", "    if: ${{ always() }}", "    permissions: {}",
+                     "          PYTHON_RESULT: ${{ needs.python.result }}",
+                     "          FABRIC_RESULT: ${{ needs.fabric.result }}"):
+            self.assertIn(line, gate.splitlines())
+        self.assertNotIn("continue-on-error:", gate)
+        self.assertNotIn("uses:", gate)
+        self.assertEqual(gate.count("if:"), 1)
+
+    @unittest.skipUnless(shutil.which("bash"), "the CI gate runs in bash")
+    def test_actual_gate_script_fails_closed_for_each_worker_result(self):
+        gate = self.jobs["verify"]
+        script = re.search(r"^        run: \|\n((?:^          [^\n]*\n)+)", gate, re.M)
+        self.assertIsNotNone(script)
+        statuses = ("success", "failure", "skipped", "cancelled", "", "unknown")
+        for python, fabric in itertools.product(statuses, repeat=2):
+            with self.subTest(python=python, fabric=fabric):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", textwrap.dedent(script.group(1))],
+                    env={**os.environ, "PYTHON_RESULT": python, "FABRIC_RESULT": fabric},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode == 0, python == fabric == "success")
 
 
 class WorkflowProbeTests(unittest.TestCase):
