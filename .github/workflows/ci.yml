@@ -1,10 +1,10 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, development/roadmap]
     tags: ['**']
   pull_request:
-    branches: [main]
+    branches: [main, development/roadmap]
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  python:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,16 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -B -m unittest discover
+
+  fabric:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -411,3 +421,19 @@ jobs:
               -Porg.gradle.java.installations.auto-detect=false build runGameTest
             python -B -m tests.mechanic_probe check "$scratch/$run/results.xml"
           done
+
+  verify:
+    # Keep one stable required check, including when a worker fails or is skipped.
+    needs: [python, fabric]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require both workers to succeed
+        shell: bash
+        env:
+          PYTHON_RESULT: ${{ needs.python.result }}
+          FABRIC_RESULT: ${{ needs.fabric.result }}
+        run: |
+          printf 'Python: %s; Fabric: %s\n' "$PYTHON_RESULT" "$FABRIC_RESULT"
+          [[ "$PYTHON_RESULT" == success && "$FABRIC_RESULT" == success ]]
