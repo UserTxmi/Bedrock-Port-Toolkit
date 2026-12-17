@@ -1,10 +1,10 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, development/roadmap]
     tags: ['**']
   pull_request:
-    branches: [main]
+    branches: [main, development/roadmap]
   workflow_dispatch:
 
 concurrency:
