@@ -10,7 +10,7 @@ from bedrock_port import port_inventory
 from bedrock_port.behavior_export import export_behaviors
 from bedrock_port.planner import plan_addon
 from bedrock_port.reader import read_addon
-from tests.fixtures import build
+from tests.fixtures import _pack, build
 from tests.structure_fixture import encode_structure
 from tests.test_custom_biomes import lagoon, leaf, rule
 from tests.test_script_patterns import SOURCE
@@ -338,12 +338,36 @@ class PortInventoryTests(unittest.TestCase):
                           manifest_requirement["evidence"]["version"]), (texture["pack_uuid"], "unresolved", [2, 0, 0]))
 
     def test_schema_handoff_fixture_reports_missing_assets(self):
-        handoff = Path(__file__).resolve().parents[1] / "out/v073/inventory"
-        if not handoff.is_dir():
-            self.skipTest("out/ handoff files are not distributed with source")
-        schema = json.loads((handoff / "schema.json").read_text(encoding="utf-8"))
-        report = port_inventory.unified_inventory(handoff / "fixture")
-        self.assertEqual(set(report), set(schema["required"]))
+        root = self.root.parent / "inventory-handoff"
+        behavior, resources = _pack("handoff", "Inventory Handoff", 18000, extra=False)
+        files = {
+            "BP/manifest.json": behavior["manifest.json"],
+            "RP/manifest.json": resources["manifest.json"],
+            "BP/items/token.json": {"format_version": "1.26.0", "minecraft:item": {
+                "description": {"identifier": "handoff:token", "menu_category": {"category": "items"}},
+                "components": {"minecraft:icon": "token_icon"},
+            }},
+            "RP/textures/item_texture.json": {
+                "resource_pack_name": "handoff", "texture_name": "atlas.items",
+                "texture_data": {"token_icon": {"textures": "textures/token"}},
+            },
+            "RP/entity/observer.json": {"format_version": "1.10.0", "minecraft:client_entity": {
+                "description": {"identifier": "handoff:observer",
+                                "geometry": {"default": "geometry.observer"},
+                                "textures": {"default": "textures/observer"}},
+            }},
+            "RP/models/observer.json": {"format_version": "1.12.0", "minecraft:geometry": [{
+                "description": {"identifier": "geometry.observer", "texture_width": 16, "texture_height": 16},
+                "bones": [{"name": "root", "pivot": [0, 0, 0]}],
+            }]},
+        }
+        # Both references are valid, but the referenced PNG files are deliberately absent.
+        for relative, doc in files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(doc), encoding="utf-8")
+        report = port_inventory.unified_inventory(root)
+        self.assertEqual(set(report), {"nodes", "edges", "requirements", "packs", "metrics", "unknown"})
         item = self.node(report, "items/token.json", "item")
         client = self.node(report, "entity/observer.json", "entity")
         model = self.node(report, "models/observer.json", "model")

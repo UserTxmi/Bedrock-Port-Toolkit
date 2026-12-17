@@ -29,16 +29,16 @@ class WorkflowTriggerTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
         cls.workflow = path.read_text(encoding="utf-8")
 
-    def test_full_ci_targets_main_tags_and_manual_runs(self):
+    def test_full_ci_targets_main_roadmap_tags_and_manual_runs(self):
         # The test suite uses only the standard library; check the small YAML header.
         events = re.search(r"^on:\n((?:^  [^\n]+\n)+)", self.workflow, re.M)
         self.assertIsNotNone(events)
         self.assertEqual(events.group(1).splitlines(), [
             "  push:",
-            "    branches: [main]",
+            "    branches: [main, development/roadmap]",
             "    tags: ['**']",
             "  pull_request:",
-            "    branches: [main]",
+            "    branches: [main, development/roadmap]",
             "  workflow_dispatch:",
         ])
 
