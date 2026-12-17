@@ -380,8 +380,28 @@ class PortInventoryTests(unittest.TestCase):
         before = plan_addon(self.archive).report()
         report = port_inventory.unified_inventory(self.archive)
         self.assertEqual(plan_addon(self.archive).report(), before)
-        recipe = self.node(report, "recipes/bright.json", "recipe")
-        bright = self.node(report, "items/bright.json", "item")
-        self.assertEqual((recipe["status"], bright["status"]), ("blocked", "manual"))
-        self.assertTrue(any(e["prerequisite"] == bright["key"] and e["dependent"] == recipe["key"] for e in report["edges"]))
-        self.assertFalse(any(n.get("id") == "pixelkiln:bright" and n["family"] == "texture" for n in report["nodes"]))
+        recipe = self.node(report, "recipes/bright.json", "recipe", "pixelkiln:bright_recipe")
+        bright = self.node(report, "items/bright.json", "item", "pixelkiln:bright")
+        marked = self.node(report, "recipes/marked.json", "recipe", "pixelkiln:marked_recipe")
+        for node in (recipe, bright):
+            self.assertEqual((node["status"], node["emission"]), ("automatic", "planned"))
+        self.assertEqual((marked["status"], marked["emission"]), ("blocked", "not_planned"))
+
+        result_edge, = [edge for edge in report["edges"]
+                        if (edge["prerequisite"], edge["dependent"]) == (bright["key"], recipe["key"])]
+        self.assertEqual((result_edge["necessity"], result_edge["certainty"]), ("required", "proven"))
+        self.assertEqual((result_edge["evidence"]["kind"], result_edge["evidence"]["field"],
+                          result_edge["evidence"]["value"]), ("source_reference", "result", "pixelkiln:bright"))
+
+        texture = self.node(report, "textures/art/chip.png", "texture")
+        chip = self.node(report, "items/minerals/chip.json", "item", "pixelkiln:chip")
+        for item in (chip, bright):
+            bindings = [edge for edge in report["edges"] if edge["dependent"] == item["key"]
+                        and edge["evidence"].get("kind") == "atlas_binding"]
+            binding, = bindings
+            self.assertEqual((binding["prerequisite"], binding["necessity"], binding["certainty"]),
+                             (texture["key"], "required", "proven"))
+            self.assertEqual(binding["evidence"]["texture"], "textures/art/chip.png")
+        self.assertFalse(any(node["family"] == "texture" and
+                             (node.get("id") == "pixelkiln:bright" or Path(node["path"]).name == "bright.png")
+                             for node in report["nodes"]))

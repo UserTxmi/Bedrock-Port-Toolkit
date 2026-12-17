@@ -35,11 +35,18 @@ class GameTestGenerationTests(unittest.TestCase):
                 self.assertIn("bedrock_port_generated", metadata["depends"])
                 source = files[_SOURCE].decode()
                 instances = set()
-                for kind, name, call in (
-                    ("item", "chip", f'checkItem(test, "{namespace}:chip", 64)'),
-                    ("block", "tile", f'checkBlock(test, "{namespace}:tile")'),
-                    ("recipe_shaped", "tile_recipe", f'checkRecipe(test, "{namespace}:tile_recipe", 2, 2,'),
-                ):
+                chip = (f'checkGlintItem(test, "{namespace}:chip", 64, false)' if namespace == "pixelkiln"
+                        else f'checkItem(test, "{namespace}:chip", 64)')
+                checks = [("item", "chip", chip),
+                          ("block", "tile", f'checkBlock(test, "{namespace}:tile")'),
+                          ("recipe_shaped", "tile_recipe", f'checkRecipe(test, "{namespace}:tile_recipe", 2, 2,')]
+                if namespace == "pixelkiln":
+                    checks.extend([
+                        ("item", "bright", 'checkGlintItem(test, "pixelkiln:bright", 64, true)'),
+                        ("recipe_shapeless", "bright_recipe",
+                         'checkRecipe(test, "pixelkiln:bright_recipe", 1, 1, "pixelkiln:bright", 1, "pixelkiln:chip")'),
+                    ])
+                for kind, name, call in checks:
                     path = f"{kind}/{namespace}/{name}"
                     resource = f"{_ROOT}/resources/data/{_MOD}/test_instance/{path}.json"
                     instances.add(resource)

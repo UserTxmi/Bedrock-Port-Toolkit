@@ -52,20 +52,18 @@ class FixturePortabilityTests(unittest.TestCase):
             report = json.loads(command.stdout)
             self.assertEqual(self.cli(pixel).stdout, command.stdout)
             self.assertEqual(pixel.read_bytes(), source)
-        self.assertEqual(report["counts"], {"legacy_no_emission_entries": 4, "direct": 2,
-                                           "dependent": 2, "unknown": 0})
+        self.assertEqual(report["counts"], {"legacy_no_emission_entries": 2, "direct": 1,
+                                           "dependent": 1, "unknown": 0})
         self.assertEqual(report["validation"], {"static": "inspected", "generated": "not_run",
                                                 "native": "not_run", "parity": "not_verified"})
         rows = _by_id(report)
+        self.assertEqual(set(rows), {"pixelkiln:marked", "pixelkiln:marked_recipe"})
         self.assertEqual(rows["pixelkiln:marked"]["converter_reason"], "unsupported components: tag:marked")
-        self.assertEqual(rows["pixelkiln:bright"]["converter_reason"], "unsupported components: minecraft:glint")
         self.assertEqual(rows["pixelkiln:marked"]["required_requirements"][0]["target"], "tag:marked")
-        self.assertIsNone(rows["pixelkiln:bright"]["plan_hold"])
-        for desc, upstream, field in (("bright_recipe", "bright", "result"), ("marked_recipe", "marked", "key.M")):
-            dependency = rows[f"pixelkiln:{desc}"]["dependency"]
-            expected = rows[f"pixelkiln:{upstream}"]["node_key"]
-            self.assertEqual(dependency, {"evidence_fields": [field], "prerequisite_node_key": expected,
-                                           "referenced_id": f"pixelkiln:{upstream}", "root_node_key": expected})
+        dependency = rows["pixelkiln:marked_recipe"]["dependency"]
+        expected = rows["pixelkiln:marked"]["node_key"]
+        self.assertEqual(dependency, {"evidence_fields": ["key.M"], "prerequisite_node_key": expected,
+                                      "referenced_id": "pixelkiln:marked", "root_node_key": expected})
         self.assertEqual(report["unified_not_planned_without_unique_finding"], 6)
 
     def test_structure_lab_keeps_actual_negative_reasons(self):

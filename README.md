@@ -850,8 +850,8 @@ gradle -p output/enamelworks build runGameTest
 python -B -m tools.verify_build output/enamelworks enamelworks
 ```
 
-The verifier requires exactly three passing server GameTests each for Clay Lab
-and Pixel Kiln and eight for Enamel Works. It also checks each Minecraft 26.3
+The verifier requires exactly three passing server GameTests for Clay Lab,
+five for Pixel Kiln, and eight for Enamel Works. It also checks each Minecraft 26.3
 production JAR for GameTest leakage. Projects write JARs to `build/libs/` and
 reports to `build/test-results/gameTest/results.xml`. For manual client testing,
 run `gradle -p output/enamelworks runClient` (substitute either other project

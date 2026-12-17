@@ -50,8 +50,9 @@ class InspectTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 report = self.inspect(path)
                 self.assertEqual(report, self.inspect(path))
+                pixel = namespace == "pixelkiln"
                 self.assertEqual(report["compatibility_totals"], {
-                    "automatic": 3, "manual": 0, "unsupported": 0 if namespace == "claylab" else 4})
+                    "automatic": 5 if pixel else 3, "manual": 0, "unsupported": 2 if pixel else 0})
                 bp, rp = sorted(report["packs"], key=lambda pack: pack["type"])
                 self.assertEqual([bp["source"], rp["source"]], sources)
                 self.assertEqual([bp["name"], rp["name"]], [label + " data", label + " resources"])
@@ -59,7 +60,13 @@ class InspectTests(unittest.TestCase):
                 self.assertEqual(rp["dependencies"], [])
                 planned = {entry["id"]: entry for entry in report["entries"] if entry["status"] == "planned"}
                 chip, tile, recipe = (f"{namespace}:{name}" for name in ("chip", "tile", "tile_recipe"))
-                self.assertEqual(set(planned), {chip, tile, recipe})
+                extra = {"pixelkiln:bright", "pixelkiln:bright_recipe"} if pixel else set()
+                self.assertEqual(set(planned), {chip, tile, recipe} | extra)
+                if pixel:
+                    self.assertEqual(planned["pixelkiln:bright"]["data"], {
+                        "glint": True, "names": {}, "stack_size": 64, "menu_category": None,
+                        "texture": "textures/art/chip.png"})
+                    self.assertEqual(planned["pixelkiln:bright_recipe"]["type"], "recipe_shapeless")
                 self.assertEqual(planned[chip]["data"], {"names": {"en_US": label + " Chip"},
                                                          "stack_size": 64, "menu_category": "items",
                                                          "texture": "textures/art/chip.png"})
@@ -71,9 +78,7 @@ class InspectTests(unittest.TestCase):
                 rejected = {entry["id"]: entry["reason"] for entry in report["entries"]
                             if entry["status"] == "unsupported"}
                 self.assertEqual(rejected, {} if namespace == "claylab" else {
-                    "pixelkiln:bright": "unsupported components: minecraft:glint",
                     "pixelkiln:marked": "unsupported components: tag:marked",
-                    "pixelkiln:bright_recipe": "unresolved item: pixelkiln:bright",
                     "pixelkiln:marked_recipe": "unresolved recipe item: pixelkiln:marked",
                 })
 

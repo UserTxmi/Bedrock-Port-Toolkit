@@ -123,7 +123,7 @@ public final class GeneratedMod implements ModInitializer {
         Registry.register(BuiltInRegistries.ITEM, key, item);
     }
 
-    private static void registerBlock(String namespace, String name) {
+%s    private static void registerBlock(String namespace, String name) {
         registerBlock(namespace, name, key -> new Block(BlockBehaviour.Properties.of().setId(key)));
     }
 
@@ -149,6 +149,18 @@ public final class GeneratedMod implements ModInitializer {
         Registry.register(BuiltInRegistries.ITEM, itemKey, item);
     }
 }
+"""
+
+
+_GLINT_REGISTRATION = """\
+    private static void registerGlintItem(String namespace, String name, int stackSize) {
+        var id = Identifier.fromNamespaceAndPath(namespace, name);
+        var key = ResourceKey.create(Registries.ITEM, id);
+        var properties = new Item.Properties().setId(key).stacksTo(stackSize)
+                .component(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+        Registry.register(BuiltInRegistries.ITEM, key, new Item(properties));
+    }
+
 """
 
 
@@ -210,6 +222,7 @@ def block_loot_location(block_id):
 def _project_files(entries):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
     item_registrations = []
+    has_glint = False
     block_registrations = []
     feature_attachments = []
     worldgen_registrations = []
@@ -314,7 +327,10 @@ def _project_files(entries):
             item_model = None
             if equipment is None:
                 if placer_stack_size is None:
-                    item_registrations.append(f'        registerItem("{namespace}", "{name}", {data["stack_size"]});')
+                    glint = data.get("glint") is True
+                    has_glint |= glint
+                    method = "registerGlintItem" if glint else "registerItem"
+                    item_registrations.append(f'        {method}("{namespace}", "{name}", {data["stack_size"]});')
             else:
                 item_registrations.append(render_equipment_registration(equipment))
                 item_model = render_equipment_item_model(equipment)
@@ -390,9 +406,13 @@ def _project_files(entries):
         resource("data/minecraft/tags/block/walls.json", {"replace": False, "values": sorted(walls)})
     for (namespace, locale), translations in languages.items():
         resource(f"assets/{namespace}/lang/{locale}.json", translations)
+    imports = "import net.minecraft.core.component.DataComponents;\n" if has_glint else ""
+    if feature_attachments:
+        imports += _WORLDGEN_IMPORTS
     files[f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"] = (
-        _MAIN % (_WORLDGEN_IMPORTS if feature_attachments else "",
-                 "\n".join(worldgen_registrations + block_registrations + item_registrations + feature_attachments))).encode()
+        _MAIN % (imports,
+                 "\n".join(worldgen_registrations + block_registrations + item_registrations + feature_attachments),
+                 _GLINT_REGISTRATION if has_glint else "")).encode()
     return files
 
 

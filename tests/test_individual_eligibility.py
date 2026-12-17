@@ -65,7 +65,7 @@ class IndividualEligibilityTests(unittest.TestCase):
         rule["minecraft:feature_rules"]["description"]["places_feature"] = "claylab:wrapper"
         self.write("Logic/feature_rules/vein.json", rule)
         self.change("Logic/items/minerals/chip.json", lambda doc: doc["minecraft:item"]["components"].update({
-            "minecraft:glint": True,
+            "minecraft:glint": False,
         }))
         unrelated, _ = _pack("unrelated", "Unrelated", 200, extra=False)
         manifest = unrelated["manifest.json"]

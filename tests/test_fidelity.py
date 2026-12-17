@@ -56,15 +56,17 @@ class FidelityTests(unittest.TestCase):
         inspection = self.cli("inspect", self.archive)
         conversion = self.cli("convert", self.archive, self.output)
         self.assertEqual(conversion["inventory"], inspection)
-        self.assertEqual(conversion["counts"], {"planned": 3, "emitted": 3, "unsupported": 4})
-        self.assertEqual({entry["id"] for entry in conversion["emitted"]},
-                         {"pixelkiln:chip", "pixelkiln:tile", "pixelkiln:tile_recipe"})
+        self.assertEqual(conversion["counts"], {"planned": 5, "emitted": 5, "unsupported": 2})
+        self.assertEqual({entry["id"] for entry in conversion["emitted"]}, {
+            "pixelkiln:bright", "pixelkiln:bright_recipe", "pixelkiln:chip", "pixelkiln:tile", "pixelkiln:tile_recipe",
+        })
         entries = {entry["id"]: entry for entry in inspection["entries"]}
-        for id_, component, kind in (("bright", "minecraft:glint", "item"), ("marked", "tag:marked", "block")):
-            with self.subTest(id=id_):
-                entry = entries[f"pixelkiln:{id_}"]
-                self.assertEqual(entry["status"], "unsupported")
-                self.assertEqual(entry["reason"], f"unsupported components: {component}")
-                self.assertNotIn("data", entry)
-                self.assertFalse((self.output / f"src/generated/main/resources/assets/pixelkiln/models/{kind}"
-                                  / f"{id_}.json").exists())
+        for identifier, reason in (("marked", "unsupported components: tag:marked"),
+                                   ("marked_recipe", "unresolved recipe item: pixelkiln:marked")):
+            entry = entries[f"pixelkiln:{identifier}"]
+            self.assertEqual(entry["status"], "unsupported")
+            self.assertEqual(entry["reason"], reason)
+            self.assertNotIn("data", entry)
+        resources = self.output / "src/generated/main/resources"
+        self.assertFalse((resources / "assets/pixelkiln/models/block/marked.json").exists())
+        self.assertFalse((resources / "data/pixelkiln/recipe/marked_recipe.json").exists())

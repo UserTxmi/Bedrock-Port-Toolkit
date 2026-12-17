@@ -25,7 +25,11 @@ def verify_report(project, namespace):
                 f"{GAMETEST_MOD_ID}:block/{namespace}/tile",
                 f"{GAMETEST_MOD_ID}:recipe_shaped/{namespace}/tile_recipe"}
     description = "the item, block, and recipe GameTests"
-    if namespace == "enamelworks":
+    if namespace == "pixelkiln":
+        expected.update({f"{GAMETEST_MOD_ID}:item/{namespace}/bright",
+                         f"{GAMETEST_MOD_ID}:recipe_shapeless/{namespace}/bright_recipe"})
+        description = "the five Pixel Kiln GameTests"
+    elif namespace == "enamelworks":
         expected.update(f"{GAMETEST_MOD_ID}:{kind}/{namespace}/{name}" for kind, name in (
             ("block_pillar", "spindle"),
             ("item_equipment", "stylus"),
