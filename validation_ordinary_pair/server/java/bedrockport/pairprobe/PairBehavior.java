@@ -6,14 +6,17 @@ import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.Set;
 import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.Vec3;
 
@@ -63,11 +66,35 @@ public final class PairBehavior implements ModInitializer {
         if (seen.add(safeCode)) System.out.println("PAIR-WITNESS " + safeCode);
     }
 
+    private static void arena(GameTestHelper t) {
+        var box = t.getBounds();
+        t.assertTrue(t.getTestRotation()==Rotation.NONE, "PAIR-PROBE arena-rotation");
+        t.assertTrue(box.getXsize()==14 && box.getYsize()==6 && box.getZsize()==23, "PAIR-PROBE arena-dimensions");
+        for (int x=0; x<14; x++) for (int z=0; z<23; z++) {
+            var floor=t.absolutePos(new BlockPos(x,0,z));
+            var route=t.absolutePos(new BlockPos(x,1,z));
+            t.assertTrue(box.contains(Vec3.atCenterOf(route)), "PAIR-PROBE arena-route-outside");
+            t.assertTrue(t.getLevel().getBlockState(floor).is(Blocks.STONE), "PAIR-PROBE arena-floor");
+            t.assertTrue(t.getLevel().getBlockState(route).isAir() &&
+                t.getLevel().getBlockState(route.above()).isAir(), "PAIR-PROBE arena-obstruction");
+            t.assertTrue(t.getLevel().isPositionEntityTicking(route), "PAIR-PROBE arena-route-not-ticking");
+        }
+    }
+
+    private static void actorsInsideTickingArena(GameTestHelper t, Entity... actors) {
+        var box=t.getBounds();
+        for (var actor:actors) {
+            t.assertTrue(box.contains(actor.position()), "PAIR-PROBE arena-actor-outside");
+            t.assertTrue(t.getLevel().isPositionEntityTicking(actor.blockPosition()), "PAIR-PROBE arena-actor-not-ticking");
+        }
+    }
+
     static void live(GameTestHelper t) {
         var seen = new HashSet<String>();
         var proof = ProductOrigin.verify();
         witness(seen, "jar-origin");
-        for (int x = 0; x < 14; x++) for (int z = 0; z < 23; z++) t.setBlock(x, 0, z, Blocks.STONE);
+        arena(t);
+        witness(seen, "authored-arena-and-route-ticking");
         var hinge = mob(t,HINGE,2,4,HINGE_PREFIX,proof);
         var finch = mob(t,FINCH,2,18,FINCH_PREFIX,proof);
         t.assertTrue(hinge.getType() != finch.getType() && hinge.getClass() != finch.getClass(), "PAIR-PROBE aliased-mobs");
@@ -87,6 +114,10 @@ public final class PairBehavior implements ModInitializer {
         t.assertTrue(hinge.distanceTo(hc)>6.5 && hinge.distanceTo(hc)<9 &&
             finch.distanceTo(fc)>6.5 && finch.distanceTo(fc)<8, "PAIR-PROBE setup-distance");
         witness(seen, "initial-target-geometry");
+        actorsInsideTickingArena(t, hinge, finch, hc, fc, hp, fp);
+        t.assertTrue(hinge.hasLineOfSight(hc), "PAIR-PROBE hinge-initial-obstructed");
+        t.assertTrue(finch.hasLineOfSight(fc), "PAIR-PROBE finch-far-obstructed");
+        witness(seen, "both-initial-los-clear");
         witness(seen, switch (t.getTestRotation()) {
             case NONE -> "rotation-none";
             case CLOCKWISE_90 -> "rotation-clockwise-90";
@@ -95,6 +126,7 @@ public final class PairBehavior implements ModInitializer {
         });
 
         t.onEachTick(() -> {
+            actorsInsideTickingArena(t, hinge, finch, hc, fc, hp, fp);
             t.assertTrue(hinge.getTarget() == null || hinge.getTarget() == hc, "PAIR-PROBE hinge-wrong-target");
             t.assertTrue(finch.getTarget() == null || finch.getTarget() == fc, "PAIR-PROBE finch-wrong-target");
             if (!moved[0] && finch.distanceTo(fc) > 6.25 && finch.distanceTo(fc) < 8) {
@@ -128,6 +160,8 @@ public final class PairBehavior implements ModInitializer {
             // Reposition only the control cow; never move the entity under test or set targets/paths.
             fc.snapTo(fc.getX()-3.0,fc.getY(),fc.getZ(),0,0);
             t.assertTrue(finch.distanceTo(fc)>2.5 && finch.distanceTo(fc)<5.6, "PAIR-PROBE missing-finch-positive-control");
+            actorsInsideTickingArena(t, finch, fc);
+            t.assertTrue(finch.hasLineOfSight(fc), "PAIR-PROBE finch-near-obstructed");
             moved[0]=true;
             witness(seen,"finch-near-control-set");
         });

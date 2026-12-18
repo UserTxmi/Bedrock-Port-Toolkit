@@ -9,6 +9,7 @@ import struct
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from bedrock_port.structure_codec import JavaState, encode_java_structure
 from tests.mob_pair_fixture import build
 
 PRODUCT = Path("src/generated/main/resources")
@@ -25,6 +26,7 @@ TARGETS = {
               "finch/resources/textures/entity/atlas_finch.png", (32,32), (1.5,-60,.5), (0,-8,0,0,0,0), (-3,-1,0,0,0,math.radians(10))),
 }
 WINDOWS = ((4,8),(12,17),(22,29))
+ARENA = (14, 6, 23)
 
 def need(value, rule):
     if not value:
@@ -110,6 +112,15 @@ def launcher(project, scaffold, d):
     target=out/"data/bedrock_port_gametest/test_instance/static_pair/shared_jar_behavior.json"
     target.parent.mkdir()
     shutil.copyfile(scaffold,target)
+    test = load(target)
+    need(test["structure"] == "bedrock_port_gametest:static_pair_arena", "launcher-pinned-arena")
+    width, height, depth = ARENA
+    arena = out/"data/bedrock_port_gametest/structure/static_pair_arena.nbt"
+    arena.parent.mkdir()
+    # Reproduce the original support footprint, now *inside* the declared
+    # structure instead of placing it after the GameTest encloses an 8^3 box.
+    arena.write_bytes(encode_java_structure(ARENA, [JavaState("minecraft:stone"), JavaState("minecraft:air")],
+        (((x, y, z), int(y != 0)) for x in range(width) for y in range(height) for z in range(depth))))
 
 def native_server(xml,text,digest):
     b=xml.read_bytes()

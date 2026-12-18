@@ -22,7 +22,12 @@ summarize_server_failure() {
     local log=$1 code event n=0
     while IFS= read -r code; do
         case "$code" in
-            'PAIR-PROBE wrong-id-or-dead'|'PAIR-PROBE registry-or-pathfinder'| \
+            'PAIR-PROBE arena-rotation'|'PAIR-PROBE arena-dimensions'| \
+            'PAIR-PROBE arena-route-outside'|'PAIR-PROBE arena-floor'| \
+            'PAIR-PROBE arena-obstruction'|'PAIR-PROBE arena-route-not-ticking'| \
+            'PAIR-PROBE arena-actor-outside'|'PAIR-PROBE arena-actor-not-ticking'| \
+            'PAIR-PROBE hinge-initial-obstructed'|'PAIR-PROBE finch-far-obstructed'| \
+            'PAIR-PROBE finch-near-obstructed'|'PAIR-PROBE wrong-id-or-dead'|'PAIR-PROBE registry-or-pathfinder'| \
             'PAIR-PROBE profile-class'|'PAIR-PROBE initial-health'| \
             'PAIR-PROBE max-health'|'PAIR-PROBE movement-speed'| \
             'PAIR-PROBE attack-damage'|'PAIR-PROBE knockback'|'PAIR-PROBE width-x'| \
@@ -44,6 +49,7 @@ summarize_server_failure() {
     if (( n == 0 )); then printf 'static-pair-gate: offline-server assertion=not-captured\n'; fi
     while IFS= read -r event; do
         case "$event" in
+            'PAIR-WITNESS authored-arena-and-route-ticking'|'PAIR-WITNESS both-initial-los-clear'| \
             'PAIR-WITNESS jar-origin'|'PAIR-WITNESS registered-physical-both'| \
             'PAIR-WITNESS initial-target-geometry'|'PAIR-WITNESS rotation-none'| \
             'PAIR-WITNESS rotation-clockwise-90'|'PAIR-WITNESS rotation-clockwise-180'| \
@@ -70,6 +76,7 @@ run_log() {
         code=$(LC_ALL=C grep -oE 'PAIR-PROBE [a-z0-9-]+' "$log" | LC_ALL=C sed -n '1p' || :)
         case "$code" in
             'PAIR-PROBE jar-'*|'PAIR-PROBE product-src-leak') label=jar-provenance ;;
+            'PAIR-PROBE arena-'*) label=server-arena ;;
             'PAIR-PROBE draw-'*) label=client-model-or-texture ;;
             'PAIR-PROBE server-'*) label=server-receipt ;;
             'PAIR-PROBE client-'*) label=client-receipt ;;

@@ -1,1 +1,1 @@
-{"environment":"minecraft:default","function":"bedrock_port_gametest:static_pair/shared_jar_behavior","max_ticks":90,"structure":"fabric-gametest-api-v1:empty","type":"minecraft:function"}
+{"environment":"minecraft:default","function":"bedrock_port_gametest:static_pair/shared_jar_behavior","max_ticks":90,"structure":"bedrock_port_gametest:static_pair_arena","type":"minecraft:function"}
