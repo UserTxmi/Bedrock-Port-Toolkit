@@ -11,6 +11,7 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
+from .faced_cube import FACES as CUBE_FACES, TEXTURE_DIR as CUBE_FACE_TEXTURE_DIR
 from . import half_piece
 from .block_rules import PILLAR_HORIZONTAL_MODELS
 from .consume_fragment import CONSUMPTION_JAVA
@@ -56,6 +57,8 @@ _FIXED_OUTPUTS = {
 _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GENERATED}/resources/assets/([^/]+)/(?:items|blockstates|models/(?:item|block|{PILLAR_HORIZONTAL_MODELS}))/([^/]+)\.json",
     rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block|block/pillar_end)/([^/]+)\.png",
+    rf"{GENERATED}/resources/assets/([^/]+)/textures/block/{CUBE_FACE_TEXTURE_DIR}/([^/]+)/"
+    rf"(?:{'|'.join(CUBE_FACES)})\.png",
     rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|advancement/recipes|loot_table/blocks)/([^/]+)\.json",
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
     r"(?:item|item_equipment|block|block_pillar|block_half_piece|block_slab|block_stairs|block_wall|"

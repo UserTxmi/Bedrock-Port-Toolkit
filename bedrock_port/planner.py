@@ -6,7 +6,7 @@ import re
 import struct
 import zlib
 
-from . import eligibility, half_piece
+from . import eligibility, faced_cube, half_piece
 from .block_rules import BlockPlan, plan_block
 from .custom_biomes import CustomBiomePlan
 from .equipment import EquipmentPlan, plan_equipment
@@ -431,7 +431,7 @@ def _forced_item_glint(components, format_version):
     return version is not None and tuple(map(int, version.groups())) >= (20, 30)
 
 
-def _entity(definition, packs, resources, *, same_id_placer=False):
+def _entity(definition, packs, resources, *, same_id_placer=False, pack_closure=()):
     kind, body = definition.kind, definition.body
     fields = {"description", "components"}
     if definition.native_shape:
@@ -494,6 +494,13 @@ def _entity(definition, packs, resources, *, same_id_placer=False):
                     {key: resources.texture(packs, kind, key) for key in block_plan.texture_keys})
         textures = {key: raw for key, (_, raw) in resolved.items()}
         path, texture = resolved[block_plan.texture_keys[0]]
+    elif isinstance(components, dict) and faced_cube.candidate(components.get("minecraft:material_instances")):
+        paths, textures = faced_cube.resolve(definition.document, components, packs, resources,
+                                              pack_closure=pack_closure)
+        data.update(cube_face_textures=paths, runtime_validation="not_run")
+        data.update(texture=paths["up"], names=resources.names(packs, kind, definition.id))
+        return definition.entry(data=data, texture_bytes=textures["up"], textures=textures,
+                                manual=True, limitations=(faced_cube.LIMITATION,))
     else:
         light_component = "minecraft:light_emission"
         _fields(components, {"minecraft:geometry", "minecraft:material_instances", "minecraft:loot",
@@ -714,7 +721,7 @@ def _plan_placers(definitions, by_id, issues, visible, resources, entries, entit
                     _require(item.reason is None, item.reason)
                     _require(_same_id_target(item).keys() == {"block"}, "expected only a block target")
                     _require(not block.native_shape, "only stateless full blocks are supported")
-                    block_entry = _entity(block, linked, resources)
+                    block_entry = _entity(block, linked, resources, pack_closure=visible[uuid])
                     item_entry = _entity(item, linked, resources, same_id_placer=True)
                 except InputError as exc:
                     reason = str(exc)
@@ -753,7 +760,7 @@ def _plan_entries(definitions, closures, issues, by_id, visible, resources, rota
                 recipes.append(index)
                 continue
             linked = [pack for pack in visible[pack_uuid] if pack.kind == "resources"]
-            entry = _entity(definition, linked, resources)
+            entry = _entity(definition, linked, resources, pack_closure=visible[pack_uuid])
             if entry.reason is None:
                 entities[entry.id] = entry
         except InputError as exc:

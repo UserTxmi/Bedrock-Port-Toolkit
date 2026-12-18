@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from .biome_native import biome_resources, custom_rule_resources
-from . import half_piece
+from . import faced_cube, half_piece
 from .block_rules import render_registration, render_resources
 from .consume_fragment import CONSUMPTION_JAVA, CONSUMPTION_PACKAGE, ConsumptionEntry
 from .custom_biomes import CustomBiomePlan, CustomBiomeRulePlan
@@ -335,13 +335,17 @@ def _project_files(entries):
             languages.setdefault((namespace, "en_us"), {})[f"item.{namespace}.{name}"] = name
             continue
         block_plan = getattr(entry, "block_plan", None) if kind == "block" else None
+        cube_faces = data.get("cube_face_textures") if kind == "block" else None
+        if cube_faces is not None and (block_plan is not None or "light_emission" in data):
+            raise InputError(f"conflicting six-face cube payload: {entry.id}")
         placer_stack_size = getattr(entry, "placer_stack_size", None)
         if placer_stack_size is not None and (type(placer_stack_size) is not int or not 1 <= placer_stack_size <= 64):
             raise InputError(f"invalid block placer stack size: {entry.id}")
         if block_plan is None:
             if kind == "item" or placer_stack_size is None:
                 resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
-            asset(f"{assets}/textures/{kind}/{name}.png", entry.texture_bytes)
+            if cube_faces is None:
+                asset(f"{assets}/textures/{kind}/{name}.png", entry.texture_bytes)
         if kind == "item":
             equipment = equipment_payload(entry)
             item_model = None
@@ -371,8 +375,14 @@ def _project_files(entries):
                 if placer_stack_size is not None:
                     registration += f", {placer_stack_size}"
                 resource(f"{assets}/blockstates/{name}.json", {"variants": {"": {"model": model}}})
-                resource(f"{assets}/models/block/{name}.json", {"parent": "minecraft:block/cube_all",
-                    "textures": {"all": model}})
+                if cube_faces is None:
+                    definition = {"parent": "minecraft:block/cube_all", "textures": {"all": model}}
+                else:
+                    definition, face_assets = faced_cube.model_and_assets(
+                        namespace, name, cube_faces, getattr(entry, "textures", None))
+                    for path, raw in face_assets.items():
+                        asset(path, raw)
+                resource(f"{assets}/models/block/{name}.json", definition)
             else:
                 if (block_plan.status != "planned" or block_plan.id != entry.id
                         or block_plan.family not in ("pillar", "slab", "stairs", "wall", "half_piece")):
