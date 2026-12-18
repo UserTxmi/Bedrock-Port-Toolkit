@@ -1,0 +1,253 @@
+name: Isolated ordinary cube light in Minecraft Java 26.3 (with diagnostics)
+on:
+  push:
+    branches: ['framework/cube-light-diagnostic-01']
+    paths: ['.github/workflows/framework-cube-light-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  cube-light:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.repository_id == '1476173917'
+      && toJSON(github.event.repository.private) == 'false'
+      && github.ref == 'refs/heads/framework/cube-light-diagnostic-01'
+      && github.event.before == 'b424f7e36a2b118304fef5102808467b1730434d'
+      && github.event.created == false && github.event.deleted == false && github.event.forced == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify trigger and detach at the exact clean product
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          target=.github/workflows/framework-cube-light-diagnostic.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 'b424f7e36a2b118304fef5102808467b1730434d'
+          test "$(git diff-tree --no-commit-id --name-status -r HEAD)" = "$(printf 'A\t%s' "$target")"
+          git checkout --quiet --detach 'b424f7e36a2b118304fef5102808467b1730434d'
+          test "$(git rev-parse HEAD^{tree})" = '8a71002b8fc5095ea7a769985fe20bc4603342ee'
+          test "$(git rev-parse HEAD:.github/workflows/ci.yml)" = '3396eee2ed85a875b8c6c2b1d15f124f92a87fc6'
+          test ! -e "$target"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          problem-matcher: true # Keep the Java annotations enabled by setup-java v4.
+      - name: Set a disposable Gradle user home
+        shell: bash
+        run: printf 'GRADLE_USER_HOME=%s\n' "$RUNNER_TEMP/bedrock-port-gradle" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Run ordinary conversion and two independent fresh server worlds
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage=fixture
+          trap 'rc=$?; echo "::error::Cube light stopped at ${stage} (exit ${rc})."; exit "$rc"' ERR
+          scratch=$(mktemp -d "$RUNNER_TEMP/cube-light.XXXXXX")
+          python -B - "$scratch" <<'PREP'
+          import hashlib, json, shutil, subprocess, sys
+          from pathlib import Path
+          from tests.cube_light_fixture import build, attach_gate
+          def need(ok, message):
+              if not ok: raise ValueError(message)
+          def inventory(path):
+              return {p.relative_to(path).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in path.rglob("*") if p.is_file()}
+          d=Path(sys.argv[1])
+          pack=build(d/"input")
+          source=inventory(pack)
+          for block,value in [("tile",7),("dark_control",0),("high_light",15)]:
+              shape=json.loads((pack/f"Logic/blocks/{block}.json").read_bytes())["minecraft:block"]
+              n=shape["components"]["minecraft:light_emission"]
+              need(type(n) is int and n==value and shape["description"]["identifier"]=="enamelworks:"+block,"bad source fixture")
+          p=d/"ordinary"
+          r=subprocess.run([sys.executable,"-B","-m","bedrock_port","convert",str(pack),str(p)],check=True,stdout=subprocess.PIPE)
+          entries=[(row["type"],row["id"]) for row in json.loads(r.stdout)["emitted"]]
+          for kind,name in [("block","tile"),("block","high_light"),("block","dark_control"),("recipe_shaped","tile_recipe"),("recipe_furnace","fire_tile"),("recipe_shapeless","press_tile")]:
+              need(entries.count((kind,"enamelworks:"+name))==1,"missing or repeated output: "+name)
+          before=inventory(p)
+          main="src/generated/main/"
+          gt="src/generated/gametest/"
+          j=gt+"java/bedrockport/gametest/"
+          data=gt+"resources/data/bedrock_port_gametest/"
+          for name,digest in {
+                  "build.gradle":"64eb1d7c6baddc044e32825d1b0da454bd9c03781cd5e50734cb359527d2c635",
+                  "settings.gradle":"1c416ec558b977e001cf818c26635f30d33eba7392df867d1256b2492fb562b5",
+                  main+"resources/fabric.mod.json":"139b58b072c162f4093eddeccfb490ac948eba9681d24b7c1371fe8ea3df89b8",
+                  main+"java/bedrockport/generated/GeneratedMod.java":"797443aab4ba5dd00f0834fd873231efd9603ac64804f1b481203182cffe7751"}.items():
+              need(before.get(name)==digest,"unexpected build or product code: "+name)
+          q=d/"probe"
+          shutil.copytree(p,q)
+          attach_gate(q)
+          after=inventory(q)
+          new={j+"CubeLightGameTest.java",data+"structure/cube_light_arena.nbt",data+"test_instance/cube_light/emission.json"}
+          need(after.keys()-before.keys()==new and not before.keys()-after.keys(),"wrong overlay paths")
+          need({k for k in before if before[k]!=after[k]}=={j+"GeneratedGameTests.java"},"non-test overlay change")
+          for name,digest in {j+"CubeLightGameTest.java":"ec6161ad83b741174625a81f7d3bda4a960b95ab90ccdbd7c9088d35691852bb",
+                  j+"GeneratedGameTests.java":"3564c7303d6e234b4a5b2954dd5d454a1e63ae264b6c2998180d3a3a752eaff4",
+                  data+"structure/cube_light_arena.nbt":"efaaea5c9a41caa84e63ddadbfc48a87d5c0026a5ecca331ea60069491852d4e",
+                  data+"test_instance/cube_light/emission.json":"45586dff7e8b80c50f4a3cfef3101b5f4943416960a81bba8781894d97bea1a7"}.items():
+              need(after.get(name)==digest,"unexpected author test oracle: "+name)
+          # Strengthen the pinned observation only: verify stable readings ten ticks after convergence.
+          # No change to generated production registrations, pack contents, filter, or thresholds.
+          oracle=q/(j+"CubeLightGameTest.java")
+          s=oracle.read_text()
+          for left,right,count in [(0,0,3),(7,6,1),(15,14,1)]:
+              witness=f".thenWaitUntil(() -> light(test, {left}, {right}))"
+              need(s.count(witness)==count,"oracle drift")
+              extra=f".thenIdle(10).thenExecute(() -> light(test, {left}, {right}))"
+              if left==0:
+                  extra+='.thenExecute(() -> test.assertTrue(test.getLevel().getBlockState(test.absolutePos(SOURCE)).isAir(), "Source should be air"))'
+              s=s.replace(witness,witness+extra)
+          oracle.write_text(s)
+          need(inventory(pack)==source and inventory(p)==before,"ordinary product or source mutated")
+          need({k for k,v in inventory(q).items() if v!=after[k]}=={j+"CubeLightGameTest.java"},"unexpected final overlay")
+          PREP
+          cat > "$scratch/one-run.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              gradle.rootProject.loom.runs.named('gameTest') {
+                  vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+                  systemProperties.put('fabric-api.gametest.filter', System.getenv('CUBE_CASES'))
+                  systemProperties.put('fabric-api.gametest.report-file', System.getenv('CUBE_XML'))
+              }
+          }
+          GRADLE
+          # Separate copies and new run directories: other test structures cannot supply stray block light.
+          for role in probe ordinary; do
+            stage="$role-server"
+            export CUBE_XML="$scratch/$role.xml"
+            export CUBE_CASES='bedrock_port_gametest:*'
+            if [[ "$role" == probe ]]; then export CUBE_CASES='bedrock_port_gametest:cube_light/emission'; fi
+            test ! -e "$CUBE_XML"
+            test ! -e "$scratch/$role/build"
+            rc=0
+            timeout 12m gradle --no-daemon --max-workers=2 --console=plain --stacktrace -p "$scratch/$role" -I "$scratch/one-run.gradle" -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false -Porg.gradle.java.installations.auto-detect=false runGameTest > "$scratch/$role.log" 2>&1 || rc=$?
+            if (( rc != 0 )) || [[ ! -s "$CUBE_XML" ]]; then
+              python -B - "$scratch" "$role" "$rc" <<'DIAG'
+          import json, re, sys
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          root, role, rc = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+          if role not in {"probe", "ordinary"} or not 0 <= rc <= 255:
+              raise ValueError("invalid diagnostic invocation")
+          def tail(p):
+              if not p.is_file(): return ""
+              with p.open("rb") as f:
+                  f.seek(max(0, p.stat().st_size - 256*1024))
+                  return f.read(256*1024).decode("utf-8","replace")
+          s=tail(root/(role+".log"))
+          report=root/(role+".xml")
+          known=[
+              ("dependency-resolution",r"Could not (?:resolve|find|download)|Could not (?:GET|HEAD)|PKIX path building failed"),
+              ("java-toolchain",r"No locally installed toolchains|Cannot find a Java installation|UnsupportedClassVersionError|invalid source release"),
+              ("socket-permission",r"SocketException: Operation not permitted|java\.net\.BindException"),
+              ("gradle-configuration",r"A problem occurred (?:configuring|evaluating)|Could not find method|Could not get unknown property|MissingPropertyException|UnknownDomainObjectException"),
+              ("gradle-task-options",r"(?:Unknown command-line option|Task .* not found in root project)"),
+              ("gradle-daemon",r"Gradle build daemon disappeared|DaemonDisappearedException"),
+              ("java-heap",r"OutOfMemoryError"),
+              ("compile-java",r"(?:\.java:\d+: error:|[Tt]ask .*compile(?:Gametest|GametestJava|Java).*FAILED)"),
+              ("minecraft-bootstrap",r"Failed to start the minecraft server|Failed to load (?:datapacks|registries)|Error loading registry data|FormattedException|MixinApplyError"),
+              ("minecraft-test-discovery",r"No (?:game\s*)?tests? (?:found|selected)|No test matches|Unknown test (?:function|instance)|Failed to find test|test function .* (?:not found|does not exist)"),
+              ("gametest-assertion",r"GameTestAssert(?:Pos)?Exception|GameTestTimeoutException|(?:FAIL|FAILURE) optional test|(?:FAIL|FAILURE) required test"),
+          ]
+          tags=[tag for tag,pattern in known if re.search(pattern,s,re.I)]
+          tasks=sorted(set(re.findall(r"(?m)^> Task :(compileJava|compileGametestJava|compileGameTestJava|runGameTest|processResources|processGametestResources)\b",s)))
+          if rc==124: tags.append("wall-timeout")
+          if rc in {137,143}: tags.append("process-terminated")
+          if not s: tags.append("no-gradle-log")
+          max_size=65536
+          xml="missing"; number=None; case="absent"; failed=[]
+          source_count=0; measured={}
+          allowed={"source":"Real block light at source","adjacent":"Real block light in adjacent air",
+              "neighbor_open":"Measurement neighbor must be open air","source_air":"Source should be air",
+              "survival":"Survival placement failed","placement_cost":"Placement must consume one item",
+              "source_emission":"Source-state emission for enamelworks:",
+              "tile_loot_count":"Tile loot item count","tile_loot_item":"Tile loot item","tile_loot_stacks":"Tile loot stack count"}
+          if report.is_file():
+              if report.stat().st_size>max_size: xml="oversize"
+              else:
+                  try: doc=ET.parse(report).getroot()
+                  except (OSError,ET.ParseError): xml="unparseable"
+                  else:
+                      xml="parsed"
+                      cases=list(doc.iter("testcase")); number=len(cases)
+                      probes=[n for n in cases if n.get("name")=="bedrock_port_gametest:cube_light/emission"]
+                      source_count=len(probes)
+                      if len(probes)>1: case="duplicate"
+                      elif len(probes)==1:
+                          bad=[n for n in probes[0] if n.tag in {"failure","error","skipped","disabled"}]
+                          case="nonpass" if len(bad) else "present"
+                          for n in bad:
+                              message=n.get("message","")[:4096]
+                              for key,label in allowed.items():
+                                  if label not in message: continue
+                                  # Do not leak arbitrary input or numerals not associated with an exact,
+                                  # reviewable fixture property. Numeric conversions are bounded.
+                                  m=re.search(r"(?i)Expected "+re.escape(label)+r"[^:\n]{0,36} to be ([0-9]{1,2}): was ([0-9]{1,2})\b",message)
+                                  if key not in failed: failed.append(key)
+                                  if m and key in {"source","adjacent","source_emission"}:
+                                      first,second=map(int,m.groups())
+                                      if 0<=first<=15 and 0<=second<=15: measured[key]=[first,second]
+          deps=sorted(set(re.findall(r"(?m)Could not (?:find|resolve) ((?:net\.fabricmc(?:\.fabric-api)?|net\.fabricmc\.fabric-loom|com\.mojang|com\.google\.code\.gson|org\.ow2(?:\.asm)?|org\.jetbrains\.kotlin):[a-zA-Z0-9_.-]{1,64}:[0-9](?:[a-zA-Z0-9_.+\-]{0,46}[a-zA-Z0-9])?)(?=[\s.,]|$)",s)))[:8]
+          line=json.dumps({"known_dependencies":deps,"java_cube_light_diagnostic":"no-verification","role":role,"process_exit":rc,"tasks_seen":tasks,
+              "classes":tags,"xml":xml,"xml_cases":number,"named_light_case":case,"named_light_case_count":source_count,
+              "failed_light_checks":sorted(failed),"expected_actual_levels":measured},sort_keys=True,separators=(",",":"))
+          print(line)
+          import os
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
+              summary.write(line+"\n")
+          DIAG
+              echo "::error::Minecraft GameTest did not complete with report ($role); no verification claimed."
+              exit 1
+            fi
+          done
+          stage=evidence
+          python -B - "$scratch" <<'VERIFY'
+          import collections, json, os, subprocess, sys
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          cases=["block/enamelworks/dark_control","block/enamelworks/high_light","block/enamelworks/tile","block_pillar/enamelworks/spindle","item/enamelworks/chip","item_equipment/enamelworks/stylus","item_equipment/enamelworks/visor","recipe_furnace/enamelworks/fire_tile","recipe_shaped/enamelworks/tile_recipe","recipe_shapeless/enamelworks/press_tile"]
+          def verify(path,names):
+              doc=ET.parse(path).getroot()
+              if doc.tag not in {"testsuite","testsuites"}: raise ValueError("wrong XML format")
+              actual=list(doc.iter("testcase")); want=["bedrock_port_gametest:"+n for n in names]
+              if collections.Counter(t.get("name") for t in actual)!=collections.Counter(want): raise ValueError("missing, duplicate or extra GameTest")
+              for n in doc.iter():
+                  if (n.tag.lower() in {"skipped","failure","error","disabled","aborted","rerunfailure","rerunerror","flakyfailure","flakyerror"}
+                          or any(n.get(k) not in (None,"0") for k in ("failures","errors","skipped","disabled"))):
+                      raise ValueError("unsuccessful GameTest")
+                  if n.tag in {"testsuite","testsuites"} and n.get("tests") is not None and int(n.get("tests"))!=len(list(n.iter("testcase"))):
+                      raise ValueError("inconsistent suite total")
+                  if n.tag=="testcase" and (len(n) or n.get("status","").lower() not in {"","run","pass","passed","success"} or n.get("result","").lower() not in {"","completed","success","passed","pass"}):
+                      raise ValueError("case not an unambiguous pass")
+              return len(actual)
+          def main():
+              d=Path(sys.argv[1])
+              ordinary=verify(d/"ordinary.xml",cases); probe=verify(d/"probe.xml",["cube_light/emission"])
+              wt=subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip()
+              if wt!="8a71002b8fc5095ea7a769985fe20bc4603342ee": raise ValueError("unexpected runtime tree")
+              summary={"java_cube_light":"verified","runtime":"Minecraft Java 26.3","case":"bedrock_port_gametest:cube_light/emission",
+                       "passed":ordinary+probe,"recipe_controls":3,"source_adjacent_block_light":{"dark":[0,0],"tile":[7,6],"high":[15,14],"after_each_removal":[0,0]},
+                       "survival_block_item":True,"tile_loot":{"enamelworks:chip":3},"bedrock_tested":False,"product_tree":wt,
+                       "workload":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()}
+              line=json.dumps(summary,sort_keys=True,separators=(",",":"))
+              print(line)
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f: f.write(line+"\n")
+          if __name__=="__main__": main()
+          VERIFY
