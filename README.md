@@ -231,6 +231,22 @@ The following are **partial** conversions, not claims about the whole add-on:
   two clients drew Hinge. The 20-tick `animation.hinge_probe.slide` clip
   kept its final offset `(-5, -10, 3)` at observed ages 20.10, 24.06, and
   44.04 ticks, while the loop control restarted. Bedrock was not tested.
+
+  Ordinary `convert` can also emit two static, summonable mobs in one
+  project. The two IDs must be distinct, and each mob needs its own fully
+  resolved behavior pack and companion resource pack, including exactly
+  one matching client entity with its model and texture. The pair is not
+  emitted if either binding fails. Scripts, dynamic bindings, active
+  animations, and a third entity are outside this profile.
+
+  The [Java 26.3 pair check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50363616153)
+  ran the same ordinary-convert JAR on the server and client for Hinge
+  (`behavior_probe:hinge`) and Trail Finch (`trail_lab:finch`). Three server
+  cases covered individual spawning and joint targeting, navigation, and
+  damage. The client recorded three draws per ID with its own model, PNG,
+  and pose. No framebuffer comparison or Bedrock run was made. Only this
+  fixture moved from zero to two emitted entities; its six auxiliary
+  definitions remained unconverted.
 - **Block:** an explicitly dry [non-merging half piece](tests/half_piece_assets/README.md)
   with exact lower/upper boxes and qualifying geometry/material. The
   [Java test](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50246393170)

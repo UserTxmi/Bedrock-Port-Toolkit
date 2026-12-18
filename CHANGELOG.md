@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Partially convert two independently linked static mobs in one ordinary
+  Fabric project. The [Java 26.3 pair check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50363616153)
+  verified server behavior and separate client renders for Hinge and Trail
+  Finch from the same JAR. The fixture emitted two entities instead of
+  zero; the six auxiliary definitions were not emitted.
 - Preserve supported explicit display names on plain items: multiword ASCII
   labels or keys owned by the item or namespace and resolved in every
   declared locale. Local checks confirmed the original item and recipe

@@ -1,22 +1,45 @@
-"""One summonable, strictly linked mob in the ordinary conversion project."""
+"""Strictly linked summonable mobs in the ordinary conversion project."""
 from dataclasses import dataclass, replace
+from hashlib import sha256
+import re
 
 from .reader import InputError
 
 
 MOB_PACKAGE = "bedrockport.generated.singlemob"
 MOB_NAMESPACE = "bedrock_port_generated"
-MOB_JAVA = frozenset(
-    f"java/{MOB_PACKAGE.replace('.', '/')}/{name}.java"
-    for name in ("PreviewMod", "PreviewClient", "PreviewModel", "PreviewFaces", "ExactTargetGoal",
-                 "BoundedPlayerLookGoal", "BoundedRandomLookGoal")
-)
+_CORE_NAMES = ("PreviewMod", "PreviewClient", "PreviewModel", "PreviewFaces")
+_CLASS_NAMES = _CORE_NAMES + ("ExactTargetGoal", "BoundedPlayerLookGoal", "BoundedRandomLookGoal")
+MOB_JAVA = frozenset(f"java/{MOB_PACKAGE.replace('.', '/')}/{name}.java" for name in _CLASS_NAMES)
 MOB_ASSETS = frozenset((f"assets/{MOB_NAMESPACE}/textures/entity/preview.png",
                         f"assets/{MOB_NAMESPACE}/entity/preview.json"))
-_REQUIRED_CLASSES = frozenset(path for path in MOB_JAVA if "/Preview" in path)
-MOB_CLIENT = f"{MOB_PACKAGE}.PreviewClient"
-MOB_INITIALIZE = f"        new {MOB_PACKAGE}.PreviewMod().onInitialize();"
-_ASSET_PATHS = frozenset(f"resources/{path}" for path in MOB_ASSETS)
+_PAIR_PACKAGE = "bedrockport.generated.mobpair"
+_PAIR_NAMESPACE = "bedrock_port_mob_"
+_PAIR_JAVA = re.compile(
+    rf"java/{_PAIR_PACKAGE.replace('.', '/')}/e([0-9a-f]{{64}})/(?:{'|'.join(_CLASS_NAMES)})\.java")
+_PAIR_ASSETS = re.compile(
+    rf"resources/assets/{_PAIR_NAMESPACE}([0-9a-f]{{64}})/(?:entity/preview\.json|textures/entity/preview\.png)")
+
+
+def mob_layout(entity_id, *, paired=False):
+    if not paired:
+        return MOB_PACKAGE, MOB_NAMESPACE
+    digest = sha256(entity_id.encode()).hexdigest()
+    return f"{_PAIR_PACKAGE}.e{digest}", f"{_PAIR_NAMESPACE}{digest}"
+
+
+def mob_paths(entity_id, *, paired=False):
+    """Return required and allowed relative paths, derived from this exact ID."""
+    package, namespace = mob_layout(entity_id, paired=paired)
+    java = f"java/{package.replace('.', '/')}/"
+    required = {java + name + ".java" for name in _CORE_NAMES}
+    assets = {f"resources/assets/{namespace}/{path}" for path in ("entity/preview.json", "textures/entity/preview.png")}
+    return required | assets, {java + name + ".java" for name in _CLASS_NAMES} | assets
+
+
+def paired_mob_digest(relative):
+    match = _PAIR_JAVA.fullmatch(relative) or _PAIR_ASSETS.fullmatch(relative)
+    return match[1] if match else None
 
 
 @dataclass(frozen=True)
@@ -25,13 +48,13 @@ class MobFragment:
     files: tuple[tuple[str, bytes], ...]
 
 
-def fragment_files(fragment, entity_id):
+def fragment_files(fragment, entity_id, *, paired=False):
     if not isinstance(fragment, MobFragment) or fragment.entity_id != entity_id:
         raise InputError(f"missing native mob fragment: {entity_id}")
     files = dict(fragment.files)
+    required, allowed = mob_paths(entity_id, paired=paired)
     if (len(files) != len(fragment.files)
-            or not (_ASSET_PATHS | _REQUIRED_CLASSES) <= files.keys()
-            or files.keys() - MOB_JAVA - _ASSET_PATHS
+            or not required <= files.keys() <= allowed
             or any(not isinstance(raw, bytes) or not raw for raw in files.values())):
         raise InputError(f"invalid native mob fragment: {entity_id}")
     return files
@@ -78,11 +101,14 @@ def plan_single_mob(plan):
                       if behavior_source.supports_mob_version(doc)}
     supported = [(index, entry) for index, entry in candidates
                  if (entry.pack_uuid, entry.source) in entity_origins]
+    paired = len(records) == len(supported) == 2 and len({entry.id.casefold() for _, entry in supported}) == 2
+    has_scripts = paired and any(path.lower().startswith("scripts/") for pack in plan.packs for path in pack.files)
+    pair_packs, failed = set(), set()
     for index, entry in supported:
         try:
             rival = next((other for _, other, *_ in records if other["id"] is None
                           or (other["pack_uuid"], other["source"]) != (entry.pack_uuid, entry.source)), None)
-            if rival is not None:
+            if not paired and rival is not None:
                 raise InputError("ordinary conversion requires exactly one behavior entity; "
                                  f"additional or uncertain entity: {rival['source']}")
             if any(other is not entry and other.id is not None and other.id.casefold() == entry.id.casefold()
@@ -93,6 +119,13 @@ def plan_single_mob(plan):
             profile = behavior_source.resolve_mob_from_packs(plan.packs, entry.id)
             visual, model, clip, texture = behavior_native.resolve_payload(profile)
             policy = visual["animation_policy"]
+            if paired:
+                if has_scripts or policy != "static" or clip is not None:
+                    raise InputError("ordinary mob pair requires static visuals and no scripts")
+                resource_pack = profile["resource_pack"]
+                if len(tuple(behavior_source._documents(resource_pack, "entity"))) != 1:
+                    raise InputError("ordinary mob pair requires a companion with exactly one client entity")
+                pair_packs.update((profile["pack_uuid"], resource_pack.uuid))
             if policy == "entity_age":
                 if not _is_bounded_age_position(clip):
                     raise InputError("ordinary mob conversion requires one numeric linear position track "
@@ -102,21 +135,24 @@ def plan_single_mob(plan):
                 raise InputError("ordinary mob conversion requires static visuals or bounded entity-age playback")
         except InputError as exc:
             entries[index] = replace(entry, reason=str(exc))
+            failed.add(entry.id)
             continue
 
-        sources = behavior_java.sources(profile, MOB_NAMESPACE, MOB_PACKAGE, locomotion=False)
-        files = {f"java/{MOB_PACKAGE.replace('.', '/')}/{name}": source.encode()
-                 for name, source in sources.items()}
-        files.update({f"resources/{path}": raw for path, raw in
-                      entity_native.model_assets(model, clip, texture, MOB_NAMESPACE).items()})
+        package, namespace = mob_layout(entry.id, paired=paired)
+        sources = behavior_java.sources(profile, namespace, package, locomotion=False)
+        files = {f"java/{package.replace('.', '/')}/{name}": source.encode() for name, source in sources.items()}
+        files.update({f"resources/{path}": raw for path, raw in entity_native.model_assets(
+            model, clip, texture, namespace).items()})
         fragment = MobFragment(entry.id, tuple(sorted(files.items())))
-        fragment_files(fragment, entry.id)
+        fragment_files(fragment, entry.id, paired=paired)
         data = {
             "profile": "summonable_static_mob", "animation_policy": policy, "runtime_validation": "not_run",
             "source_sha256": profile["source_sha256"],
             "client_binding": visual["binding"], "geometry": visual["geometry"], "texture": visual["texture"],
         }
         limitation = "One summonable mob with static rendering; no natural spawn, loot, or active animation."
+        if paired:
+            data["composition"] = "two_independent_static_mobs"
         if policy == "entity_age":
             data.update(profile="summonable_entity_age_mob", clip=visual["clip"],
                         animation_selection=visual["selection"]["animation"])
@@ -128,4 +164,10 @@ def plan_single_mob(plan):
                               "no natural spawn, loot, locomotion animation, or animation controllers.")
         entries[index] = replace(entry, reason=None, manual=True, mob=fragment, data=data,
                                  limitations=(limitation, "Native runtime behavior is not verified by conversion."))
+    if paired and (failed or len(pair_packs) != 4):
+        reason = (f"ordinary mob pair blocked by invalid member(s): {', '.join(sorted(failed))}" if failed else
+                  "ordinary mob pair requires independent behavior/resource packs")
+        for index, entry in supported:
+            if entry.id not in failed:
+                entries[index] = replace(entry, reason=reason)
     return replace(plan, entries=tuple(entries))
