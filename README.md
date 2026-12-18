@@ -95,6 +95,13 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   ([#20](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/20)). Matching
   IDs alone do not qualify. Distinct targets, cross-pack pairs, placement
   restrictions, and stateful or custom shapes still require manual work.
+- In development after v0.8.1, `convert` preserves literal
+  `minecraft:glint: true` on supported simple items using a `1.x.y` definition
+  format of at least `1.20.30`. It uses Java's glint override without adding an
+  enchantment. Other glint values and items outside that supported subset do not
+  qualify for this mapping. The [Pixel Kiln client check](tests/item_glint_assets/README.md)
+  verifies that the effect is visible in Minecraft Java; it does not establish
+  Bedrock rendering parity.
 - Shapeless crafting copies a nonempty Unicode `group` verbatim to Java.
   Java assigns the same recipe display group ID to recipes with the same
   nonempty label, even across recipe namespaces; choose distinct labels if
@@ -858,6 +865,28 @@ run `gradle -p output/enamelworks runClient` (substitute either other project
 as needed). Passing server tests does not validate visuals. The converter
 reports but does not preserve Bedrock creative menu category, group, or
 visibility metadata.
+
+Additional development checks (after v0.8.1):
+
+- **Why a fixture was not converted.** After creating the Pixel Kiln fixture
+  above, run the static report from the checkout root:
+  `python -B -m tools.report_fixture_portability output/fixtures/pixel-kiln.mcaddon`.
+  Add `--evidence-notes` for other referenced recipe inputs or outputs and
+  declarative-only assessments. These notes are not extra reasons for rejection.
+  The report uses one inventory per invocation; it does not convert or run Minecraft.
+- **Installed package.** For a trusted local wheel, run
+  `python -B -m tools.verify_installed_wheel /path/to/local.whl` to install it
+  offline and check its capabilities command in a fresh virtual environment.
+  For a conversion check, follow the [wheel parity guide](tools/roadmap_packaging_parity.md).
+  It compares the Clay Lab report and generated file bytes from source and wheel;
+  neither check starts Minecraft.
+- **Offhand behavior.** The [Moon Biscuit server check](tests/roadmap_behavior_assets/README.md)
+  verifies that finishing an offhand use applies its effects and cancelling
+  does not. The item in the main hand must stay unchanged in both cases.
+- **Bedrock evidence still needed.** The [barrel](tests/nbt_barrel_protocol.md)
+  and [structure-height](tests/worldgen12_bedrock_protocol.md) protocols prepare
+  inputs and explain how to compare observations. Offline checks are not Bedrock
+  engine runs and do not enable new barrel encodings or height mappings.
 
 On a restricted cloud runner, check where validation stopped:
 

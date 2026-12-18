@@ -1,6 +1,29 @@
 # Changelog
 
-## 0.8.1 (unreleased)
+## Unreleased
+
+- Convert literal `minecraft:glint: true` on the supported simple-item subset
+  using Java's glint override without adding an enchantment. Check the visible
+  effect and its controls in the [Pixel Kiln Java client](tests/item_glint_assets/README.md).
+  This does not verify Bedrock rendering parity.
+- Avoid a separate full CI run on ordinary feature-branch pushes. Keep the
+  complete checks on pull requests targeting `main` or `development/roadmap`,
+  and on pushes to those branches and on tags. Update the pinned setup actions
+  without enabling the Gradle cache or removing Minecraft checks.
+- Add optional offline checks for installed wheels and static fixture
+  diagnostics, along with a comment-evidence scanner and a CI timing summary.
+  The static report now shares one inventory per run; optional `--evidence-notes`
+  keeps supporting observations separate from the reported cause. The
+  [wheel conversion check](tools/roadmap_packaging_parity.md) compares Clay Lab
+  output from source and an installed wheel. These are not new mappings.
+- Extend the [Moon Biscuit Java server test](tests/roadmap_behavior_assets/README.md)
+  to check offhand completion and cancellation alongside the three original
+  main-hand cases. This tests the generated behavior, not Bedrock parity.
+- Add offline [barrel capture](tests/nbt_barrel_protocol.md) and
+  [structure-height capture](tests/worldgen12_bedrock_protocol.md) kits.
+  They do not replace Bedrock engine tests or enable any new mappings.
+
+## 0.8.1
 
 - Convert a supported stateless full block and its explicit same-ID
   `minecraft:block_placer` item from one behavior pack into a block and one
