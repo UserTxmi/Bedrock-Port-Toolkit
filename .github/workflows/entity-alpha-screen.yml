@@ -1,0 +1,115 @@
+name: Opt-in Java binary alpha screen
+on:
+  push:
+    branches: ['roadmap/entity-alpha-screen-01']
+    paths: ['.github/workflows/entity-alpha-screen.yml']
+permissions:
+  contents: read
+jobs:
+  entity-alpha-screen:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.event.repository.private == false
+      && toJSON(github.event.repository.private) == 'false'
+      && github.repository_id == '1476173917'
+      && github.ref == 'refs/heads/roadmap/entity-alpha-screen-01'
+      && github.event.before == '02c086196bfe0988d5784a15eccbc495619cbf03'
+      && github.event.forced == false
+      && github.event.deleted == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '02c086196bfe0988d5784a15eccbc495619cbf03'
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Compare fully transparent pixels with a filled control
+        shell: bash
+        env:
+          WORKLOAD_SHA: '02c086196bfe0988d5784a15eccbc495619cbf03'
+        run: |
+          set -Eeuo pipefail
+          stage=preflight
+          trap 'rc=$?; echo "::error::Java binary-alpha probe did not verify at ${stage} (exit ${rc})."; exit "$rc"' ERR
+          [[ "$WORKLOAD_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$WORKLOAD_SHA" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == '60887db787edd0e12b6b8eeff158b21e0e9fb266' ]]
+          stage=display
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
+          scratch=$(mktemp -d "$RUNNER_TEMP/alpha-screen.XXXXXX")
+          export GRADLE_USER_HOME="$scratch/gradle"
+          gradle_bin=$(type -P gradle)
+          unset GRADLE_RO_DEP_CACHE JAVA_OPTS CLASSPATH GRADLE_OPTS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS
+          for key in "${!ORG_GRADLE_PROJECT_@}"; do unset "$key"; done
+          stage=fixture
+          export BPT_ALPHA_ASSETS="$PWD/tests/roadmap_alpha_assets"
+          python -B -m unittest tests.test_roadmap_alpha
+          python -B -m tests.roadmap_alpha_assets.probe build "$scratch/input"
+          python -B -m bedrock_port generate-entity "$scratch/input" "$scratch/candidate" --geometry geometry.alpha_probe --texture textures/entity/alpha.png > "$scratch/generated.log"
+          python -B -m tests.roadmap_alpha_assets.probe control "$scratch/candidate" "$scratch/opaque"
+          cp -R "$scratch/candidate" "$scratch/warm"
+          args=(--no-daemon --max-workers=2 --console=plain -I "$BPT_ALPHA_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false -Porg.gradle.java.installations.auto-detect=false)
+          stage=warm-dependencies
+          cat > "$scratch/warm-client.gradle" <<'GRADLE'
+          gradle.rootProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.JavaExec).configureEach { task ->
+                  if (task.name != 'runClient') return
+                  task.onlyIf {
+                      task.classpath.files
+                      task.jvmArgumentProviders.each { it.asArguments() }
+                      task.argumentProviders.each { it.asArguments() }
+                      return false
+                  }
+              }
+          }
+          GRADLE
+          export BPT_ALPHA_FRAMES="$scratch/unused"
+          timeout 6m "$gradle_bin" "${args[@]}" -p "$scratch/warm" -I "$scratch/warm-client.gradle" runClient > "$scratch/warm.log" 2>&1
+          [[ ! -e "$BPT_ALPHA_FRAMES" ]]
+          for variant in candidate opaque; do
+            stage="offline-client-$variant"
+            export BPT_ALPHA_FRAMES="$scratch/$variant-frames"
+            [[ ! -e "$BPT_ALPHA_FRAMES" && ! -e "$scratch/$variant/probe-client" ]]
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 6m xvfb-run -a -s '-screen 0 1280x720x24' "$gradle_bin" --offline "${args[@]}" -p "$scratch/$variant" runClient > "$scratch/$variant.log" 2>&1
+          done
+          stage=pixel-controls
+          python -B - "$scratch" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          from tests.roadmap_alpha_assets import probe
+          root = Path(sys.argv[1])
+          candidate, opaque = (root / f"{name}-frames" for name in ("candidate","opaque"))
+          probe.check(candidate, opaque)
+          try:
+              probe.check(opaque, opaque)
+          except ValueError as exc:
+              if str(exc) != "candidate hole did not preserve its background":
+                  raise
+          else:
+              raise RuntimeError("filled control was accepted as transparent")
+          metrics = {}
+          for scene in ("dark", "light"):
+              core, c0, o0 = probe._one_scene(candidate / scene, opaque / scene)
+              metrics[scene] = {"core_pixels":len(core),"before_rgb_sample":list(c0[core[len(core)//2]])}
+          summary = json.dumps({"java_fixture":"binary-alpha-pane","result":"verified",
+              "workload_sha":os.environ["WORKLOAD_SHA"],"actual_clients":2,
+              "backdrops":metrics,"filled_control_rejected":True},sort_keys=True)
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as out:
+              out.write("Java fixture only; no Bedrock or partial alpha claim.\n\n"+summary+"\n")
+          PY
