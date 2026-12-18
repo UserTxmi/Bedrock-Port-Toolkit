@@ -12,6 +12,7 @@ import stat
 from tempfile import NamedTemporaryFile
 
 from .block_rules import PILLAR_HORIZONTAL_MODELS
+from .consume_fragment import CONSUMPTION_JAVA
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
@@ -38,6 +39,7 @@ _FIXED_OUTPUTS = {
     "settings.gradle",
     f"{GENERATED}/resources/data/minecraft/tags/block/walls.json",
     f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
+    f"{GENERATED}/{CONSUMPTION_JAVA}",
     *(path for _, path in RUNTIME_HELPERS.values()),
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
@@ -254,6 +256,8 @@ def write_project(source, output, files):
     _validate_paths(old.keys() | hashes.keys(), expand | collapse)
     for directory in (*_MANUAL, *_GENERATED_ROOTS):
         _check(root, directory, directory=True)
+    if f"{GENERATED}/{CONSUMPTION_JAVA}" in files:
+        _check_manual_collision(root, _MANUAL[0], CONSUMPTION_JAVA.removeprefix("java/"), "helper")
     for runtime, path in RUNTIME_HELPERS.values():
         if path in files:
             _check_manual_collision(root, _MANUAL[0], runtime.java_path, "helper")

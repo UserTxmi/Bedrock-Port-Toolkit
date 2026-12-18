@@ -126,14 +126,11 @@ def _project_files(report, mod, java):
     }
 
 
-def generate_mechanic(input_path, output_path, item, component, partial=False):
-    """Generate a complete supported mechanic or an explicitly isolated branch."""
-    root = entity_native._output(input_path, output_path)
+def resolve_mechanic(packs, report, item, component, *, partial=False):
+    """Validate a binding against this snapshot. Never emits files or enables partial by default."""
     for label, identifier in (("item", item), ("component", component)):
         if not _identifier(identifier) or identifier.startswith("minecraft:"):
             raise InputError(f"expected an exact custom {label} ID")
-    packs = read_addon(input_path)
-    report = analyze_script_packs(packs)
     definitions = [(pack, definition) for pack in report["packs"] for definition in pack["items"]
                    if definition["id"] == item]
     if len(definitions) != 1:
@@ -190,7 +187,17 @@ def generate_mechanic(input_path, output_path, item, component, partial=False):
                                        "mechanics_partially_translated": int(bool(pending)),
                                        "elements_unlocked": int(not pending)},
     }
-    java = script_java.source(f"bedrockport.{mod}", namespace, name, food, *opcode)
+    return output, opcode
+
+
+def generate_mechanic(input_path, output_path, item, component, partial=False):
+    """Generate a complete supported mechanic or an explicitly isolated branch."""
+    root = entity_native._output(input_path, output_path)
+    packs = read_addon(input_path)
+    output, opcode = resolve_mechanic(packs, analyze_script_packs(packs), item, component, partial=partial)
+    mod = output["mod_id"]
+    namespace, name = output["generated_item"].split(":")
+    java = script_java.source(f"bedrockport.{mod}", namespace, name, output["food"], *opcode)
     files = _project_files(output, mod, java)
     entity_native._output(input_path, root)
     entity_native._materialize(root, files)

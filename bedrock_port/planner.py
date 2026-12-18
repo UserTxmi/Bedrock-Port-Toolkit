@@ -776,4 +776,8 @@ def plan_packs(packs: tuple[Pack, ...], *, rotation: int = 0) -> Plan:
                                            rotation)
         diagnoses = {(entry.pack_uuid, entry.source): eligibility.individual_report(static_entries[index])
                      for index, entry in affected.items()}
-    return Plan(packs, inventory, issues, blockers, diagnoses)
+    plan = Plan(packs, inventory, issues, blockers, diagnoses)
+    if blockers:
+        from .consume_fragment import plan_consumption
+        plan = plan_consumption(plan)
+    return plan
