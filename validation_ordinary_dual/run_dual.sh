@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 stage=ordinary-convert
 trap 'rc=$?; echo "::error::Ordinary dual-effect gate failed at $stage (exit $rc)."; exit "$rc"' ERR
-harness="$PWD/validation_ordinary_dual"
 scratch=$(mktemp -d "$RUNNER_TEMP/ordinary-dual.XXXXXX")
 export GRADLE_USER_HOME="$scratch/gradle"
 unset GRADLE_RO_DEP_CACHE JAVA_OPTS CLASSPATH GRADLE_OPTS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS
@@ -22,9 +21,9 @@ classify() {
 for order in ab ba; do
     b="$scratch/$order"
     mkdir "$b"
-    python -B "$harness/probe.py" build "$b/source" "$order"
+    python -B -m validation_ordinary_dual.probe build "$b/source" "$order"
     python -B -m bedrock_port convert "$b/source" "$b/generated" >"$b/report.json"
-    python -B "$harness/probe.py" source "$b/generated" "$b/report.json" "$order"
+    python -B -m validation_ordinary_dual.probe source "$b/generated" "$b/report.json" "$order"
     cp -a "$b/generated" "$b/before"
     python -B -m bedrock_port convert "$b/source" "$b/generated" >"$b/repeat.json"
     cmp "$b/report.json" "$b/repeat.json"
@@ -49,9 +48,9 @@ for order in ab ba; do
     fi
     jars=("$b/generated"/build/libs/*.jar)
     test "${#jars[@]}" -eq 1
-    python -B "$harness/probe.py" artifact "$b/generated" "${jars[0]}" "$order"
+    python -B -m validation_ordinary_dual.probe artifact "$b/generated" "${jars[0]}" "$order"
     sha256sum "${jars[0]}" >"$b/artifact.sha"
-    python -B "$harness/probe.py" prepare "$b/generated" "$b/native"
+    python -B -m validation_ordinary_dual.probe prepare "$b/generated" "$b/native"
     test ! -e "$b/native/project/src"
 done
 
@@ -69,7 +68,7 @@ gradle.rootProject { project ->
     }
 }
 GRADLE
-python -B "$harness/probe.py" prepare "$scratch/ab/generated" "$scratch/warm"
+python -B -m validation_ordinary_dual.probe prepare "$scratch/ab/generated" "$scratch/warm"
 jars=("$scratch/ab/generated"/build/libs/*.jar)
 export ORDINARY_DUAL_OVERLAY="$scratch/warm/overlay" ORDINARY_DUAL_ORDER=ab ORDINARY_DUAL_JAR="${jars[0]}"
 if ! timeout 7m "$gradle_bin" "${args[@]}" -p "$scratch/warm/project" -I "$ORDINARY_DUAL_OVERLAY/overlay.gradle" \
@@ -94,7 +93,7 @@ for order in ab ba; do
     diff -qr "$b/before/src" "$b/generated/src"
     for name in build.gradle settings.gradle; do cmp "$b/before/$name" "$b/generated/$name"; done
     stage="proof-$order"
-    python -B "$harness/probe.py" result "$scratch" "$order"
+    python -B -m validation_ordinary_dual.probe result "$scratch" "$order"
 done
 stage=paired-result
-python -B "$harness/probe.py" check "$scratch"
+python -B -m validation_ordinary_dual.probe check "$scratch"
