@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "bedrockport.faces.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["AtlasPixels"]
+}

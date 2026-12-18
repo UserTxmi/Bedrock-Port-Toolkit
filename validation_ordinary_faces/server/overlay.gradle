@@ -1,0 +1,16 @@
+// Keep all generated GameTests; add one independent test alongside them.
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    def assets = new File(System.getenv('FACES_SERVER_ASSETS'))
+    def resources = new File(System.getenv('FACES_SERVER_RESOURCES'))
+    def report = new File(System.getenv('FACES_SERVER_XML'))
+    if (!resources.isDirectory() || !report.isAbsolute() || report.exists())
+        throw new GradleException('six-face server overlay expected fresh test resources and report')
+    project.sourceSets.gametest.java.srcDir(new File(assets, 'java'))
+    project.sourceSets.gametest.resources.setSrcDirs([resources])
+    project.loom.runs.named('gameTest') {
+        runDir 'probe-server'
+        vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+        systemProperties.put('fabric-api.gametest.report-file', report.absolutePath)
+    }
+}
