@@ -119,12 +119,20 @@ crafting and regular furnace smelting; and simple block loot with item drops.
 Use `python -m bedrock_port convert INPUT OUTPUT` to write one Fabric project.
 The following are **partial** conversions, not claims about the whole add-on:
 
-- **Food:** one unambiguous item, a single script and a single fully resolved
-  consumption binding in an isolated behavior pack. [Star Cracker on Java](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50247288823)
+- **Food:** one unambiguous item and one fully resolved consumption binding
+  in an isolated behavior pack. The direct single-script path for [Star Cracker on Java](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50247288823)
   kept `mechanic_probe:star_cracker`: finishing the food applied Night Vision;
   releasing early did not. The script itself is not ported. Item art and
   acquisition are not established by this check. More complex inputs still
   need analysis or the separate `generate-mechanic` workflow.
+
+  The [Moon Biscuit Java run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)
+  kept `callback_probe:moon_biscuit`. Only the eater got Speed after completing
+  the 31-tick use. Cancelling, eating an apple, and standing nearby did not
+  grant Speed. This profile requires exactly two literal side-effect import
+  hops with no symbol bindings, then a fully resolved same-pack leaf with
+  one supported consumption effect. Only the item emits (one of four detected
+  entries); all three JavaScript files still report `unsupported`.
 - **Entity:** one eligible behavior entity with a uniquely linked static
   model and texture, no competing ID and no active animation. The [ordinary
   Hinge check](tests/convert_mob_probe.md) exercised `behavior_probe:hinge`:
@@ -144,9 +152,9 @@ Resolve the conflict or choose a fresh output directory.
 
 **How much changed?** Run `python -B -m tools.score_conversion_corpus` from
 this checkout. On the [same eight original fixtures](tools/score_conversion_corpus.md),
-ordinary conversion reported output for **27 of 38 detected entries**, up
-from 25. Only the Star Cracker item and Hinge entity added entries; both are
-partial. This counts reported output, not gameplay tests or the fraction of
+ordinary conversion reported output for **28 of 38 detected entries**, up
+from 25. The new emissions are the Star Cracker and Moon Biscuit items and
+the Hinge entity, all partial. This counts reported output, not the fraction of
 an arbitrary add-on that will work. The runtime checks above use Java 26.3
 with Fabric, not native Bedrock.
 
@@ -365,8 +373,10 @@ receiver identity, producer-to-reader flow, or persistence. Check
 
 The Minecraft Java 26.3 Fabric subset is a direct custom component on plain
 food under stable `@minecraft/server` 2.x. After a server player finishes
-eating, a supported `onConsume` branch applies one status effect with literal
-settings to the valid eater. The startup matcher accepts an inline callback
+eating, a supported `onConsume` branch applies one literal effect. The bounded
+[player-guarded Night Vision and Speed pair](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50253578807)
+is supported only by `generate-mechanic`, not `convert` or `export-callback`.
+The startup matcher accepts an inline callback
 or a supported local named startup function and traces simple `const` aliases
 for the component ID and registry receiver. The registration module can be
 reached through transitive static same-pack side-effect imports. Conditional,

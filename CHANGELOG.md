@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+- Partially convert Moon Biscuit under its original ID using two literal
+  same-pack side-effect imports and one supported consumption binding.
+  [Java](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)
+  verified Speed on completion after 31 ticks; the three source scripts remain
+  unsupported. The same eight fixtures now report 28 of 38 entries emitted,
+  up from 25 at baseline.
 - Add two partial paths to ordinary `convert`: one strictly bound food
   consumption effect and one uniquely linked static, summonable entity.
   [Star Cracker](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50247288823)
   and [Hinge](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50251150950)
-  keep their original IDs in Java. This raises reported emissions from 25 to
-  27 on the same 38 fixture entries, not a general script or entity conversion.
+  keep their original IDs in Java. This is not general script or entity conversion.
 - Add exact vanilla seed temptation lists and a narrowly matched dry
   non-merging half block. See the [scope and Java evidence](README.md#what-ordinary-conversion-can-now-do)
   and [native goal limits](README.md#native-behavior-limits); no Bedrock parity
