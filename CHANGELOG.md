@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Partially convert six explicit opaque face textures on a supported
+  stateless full cube, limited to static solid-color 16×16 PNGs.
+  The [Java 26.3 check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50318484692)
+  verified five server cases and the baked client sprites, with the up
+  sprite used for particles. The single fixture improved from one of
+  three to three of three emitted entries; the fixed corpus is unchanged.
 - Honor explicit `hold_on_last_frame` for the strict one-second numeric
   entity-age position track in ordinary `convert`. A
   [two-client Java check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50283956712)

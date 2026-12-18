@@ -95,6 +95,22 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   ([#20](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/20)). Matching
   IDs alone do not qualify. Distinct targets, cross-pack pairs, placement
   restrictions, and stateful or custom shapes still require manual work.
+- Ordinary `convert` partially ports six explicit face textures on a
+  stateless block with literal `minecraft:geometry.full_block` and a
+  recognized `1.x.y` block format of at least `1.21.80`. Set `down`, `east`,
+  `north`, `south`, `up`, and `west` to opaque material objects that each
+  resolve a static, solid-color, fully opaque 16×16 PNG. Wildcard mixtures,
+  patterned or transparent textures, rotations, custom shapes, combined
+  light emission, beta features, and scripts in the visible pack closure
+  are outside this profile. The ordinary wildcard profile is unchanged.
+
+  The [Java 26.3 check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50318484692)
+  passed five server cases: survival placement, item consumption, full
+  block shape, loot, and a recipe. The client's baked model had the expected
+  six directional sprite colors and used the up sprite for particles. This
+  did not test framebuffer output, UV parity, or Bedrock. On the separate
+  authored fixture, ordinary conversion emitted three of three entries,
+  up from one of three. The fixed eight-fixture score remains 28 of 38.
 - Ordinary `convert` also accepts a fixed integer `minecraft:light_emission`
   from 0 to 15 on the supported simple, stateless opaque full cubes. The
   field requires a recognized block format version of at least `1.19.40`.
