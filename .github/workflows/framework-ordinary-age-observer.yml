@@ -1,0 +1,54 @@
+name: Isolated ordinary Hinge asset age-loop with authored leaf probe
+on:
+  push:
+    branches: ['framework/ordinary-age-observer-01']
+    paths: ['.github/workflows/framework-ordinary-age-observer.yml']
+permissions:
+  contents: read
+jobs:
+  ordinary-age:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.repository_id == '1476173917'
+      && toJSON(github.event.repository.private) == 'false'
+      && github.ref == 'refs/heads/framework/ordinary-age-observer-01'
+      && github.event.before == 'fb934e1b7c1740fd1d745fdbc6b962e7b7fc1458'
+      && github.event.created == false
+      && github.event.deleted == false
+      && github.event.forced == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 'fb934e1b7c1740fd1d745fdbc6b962e7b7fc1458'
+          persist-credentials: false
+      - name: Verify exact isolated product and probe input
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 'fb934e1b7c1740fd1d745fdbc6b962e7b7fc1458'
+          test "$(git rev-parse HEAD^{tree})" = '7e06a35ab6f28c678c308d7927a3111e0fc819f1'
+          test "$(git cat-file -t HEAD:validation_ordinary_age)" = tree
+          product=$(git ls-tree HEAD | awk -F '\t' '$2 != "validation_ordinary_age"' | git mktree)
+          test "$product" = '5730a0e2b63836bd5ecf58e217b58403ed72114e'
+          test ! -e .github/workflows/framework-ordinary-age-observer.yml
+          test "$(git rev-parse HEAD:.github/workflows/ci.yml)" = '3396eee2ed85a875b8c6c2b1d15f124f92a87fc6'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Verify the authored age loop in two fresh Java clients
+        shell: bash
+        run: bash validation_ordinary_age/run_age.sh
