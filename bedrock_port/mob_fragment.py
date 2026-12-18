@@ -1,4 +1,4 @@
-"""One summonable, strictly linked static mob in the ordinary conversion project."""
+"""One summonable, strictly linked mob in the ordinary conversion project."""
 from dataclasses import dataclass, replace
 
 from .reader import InputError
@@ -37,6 +37,27 @@ def fragment_files(fragment, entity_id):
     return files
 
 
+def _is_linear_age_loop(clip):
+    # resolve_payload already validates the winning definition, its companion
+    # pack, the renderer's number range, and every target bone. Admit only a
+    # continuous offset ramp across the one-second loop qualified in the client.
+    if clip is None or clip["loop"] is not True or clip["duration_seconds"] != 1 or len(clip["bones"]) != 1:
+        return False
+    channels, = clip["bones"].values()
+    if channels.keys() != {"position"}:
+        return False
+    position = channels["position"]
+    frames = position.get("keyframes", ())
+    if position.get("interpolation") != "linear" or len(frames) != 2:
+        return False
+    first, last = frames
+    return (first["time_seconds"] == 0 and last["time_seconds"] == 1
+            and first["pre"] == first["post"] == [0, 0, 0]
+            and last["pre"] == last["post"]
+            and any(last["post"])
+            and all(type(component) in (int, float) for frame in frames for component in frame["post"]))
+
+
 def plan_single_mob(plan):
     # Delay importing the strict specialist pipeline to keep the planner's module
     # graph acyclic and avoid parsing entities for ordinary item/block add-ons.
@@ -68,11 +89,14 @@ def plan_single_mob(plan):
                    for other in plan.entries):
                 raise InputError(f"ambiguous generated identifier: {entry.id}")
             profile = behavior_source.resolve_mob_from_packs(plan.packs, entry.id)
-            if profile["binding"]["animate"]:
-                raise InputError("ordinary mob conversion does not yet support active client animation")
             visual, model, clip, texture = behavior_native.resolve_payload(profile)
-            if clip is not None or visual["animation_policy"] != "static":
-                raise InputError("ordinary mob conversion requires static visuals")
+            policy = visual["animation_policy"]
+            if policy == "entity_age":
+                if not _is_linear_age_loop(clip):
+                    raise InputError("ordinary mob conversion requires one numeric linear position loop "
+                                     "with two continuous keyframes spanning one second")
+            elif policy != "static" or clip is not None:
+                raise InputError("ordinary mob conversion requires static visuals or a bounded entity-age loop")
         except InputError as exc:
             entries[index] = replace(entry, reason=str(exc))
             continue
@@ -84,10 +108,17 @@ def plan_single_mob(plan):
                       entity_native.model_assets(model, clip, texture, MOB_NAMESPACE).items()})
         fragment = MobFragment(entry.id, tuple(sorted(files.items())))
         fragment_files(fragment, entry.id)
-        entries[index] = replace(entry, reason=None, manual=True, mob=fragment, data={
-            "profile": "summonable_static_mob", "animation_policy": "static", "runtime_validation": "not_run",
+        data = {
+            "profile": "summonable_static_mob", "animation_policy": policy, "runtime_validation": "not_run",
             "source_sha256": profile["source_sha256"],
             "client_binding": visual["binding"], "geometry": visual["geometry"], "texture": visual["texture"],
-        }, limitations=("One summonable mob with static rendering; no natural spawn, loot, or active animation.",
-                        "Native runtime behavior is not verified by conversion."))
+        }
+        limitation = "One summonable mob with static rendering; no natural spawn, loot, or active animation."
+        if policy == "entity_age":
+            data.update(profile="summonable_entity_age_mob", clip=visual["clip"],
+                        animation_selection=visual["selection"]["animation"])
+            limitation = ("One summonable mob with an unconditional entity-age position loop; "
+                          "no natural spawn, loot, locomotion animation, or animation controllers.")
+        entries[index] = replace(entry, reason=None, manual=True, mob=fragment, data=data,
+                                 limitations=(limitation, "Native runtime behavior is not verified by conversion."))
     return replace(plan, entries=tuple(entries))
