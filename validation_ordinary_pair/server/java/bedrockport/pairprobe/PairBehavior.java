@@ -3,6 +3,8 @@ package bedrockport.pairprobe;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
+import java.util.Set;
 import net.fabricmc.api.ModInitializer;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -57,13 +59,20 @@ public final class PairBehavior implements ModInitializer {
         if (finch) t.assertTrue(m.getPistonPushReaction() == PushReaction.IGNORE_ENTITY, "PAIR-PROBE finch-piston");
     }
 
+    private static void witness(Set<String> seen, String safeCode) {
+        if (seen.add(safeCode)) System.out.println("PAIR-WITNESS " + safeCode);
+    }
+
     static void live(GameTestHelper t) {
+        var seen = new HashSet<String>();
         var proof = ProductOrigin.verify();
+        witness(seen, "jar-origin");
         for (int x = 0; x < 14; x++) for (int z = 0; z < 23; z++) t.setBlock(x, 0, z, Blocks.STONE);
         var hinge = mob(t,HINGE,2,4,HINGE_PREFIX,proof);
         var finch = mob(t,FINCH,2,18,FINCH_PREFIX,proof);
         t.assertTrue(hinge.getType() != finch.getType() && hinge.getClass() != finch.getClass(), "PAIR-PROBE aliased-mobs");
         physical(t,hinge,false); physical(t,finch,true);
+        witness(seen, "registered-physical-both");
 
         // One accessible authored cow target in each lane, plus a protected-type distractor.
         var hc=t.spawnWithNoFreeWill(EntityTypes.COW,9,1,4);
@@ -77,6 +86,13 @@ public final class PairBehavior implements ModInitializer {
         float[] health={hc.getHealth(),fc.getHealth(),hp.getHealth(),fp.getHealth()};
         t.assertTrue(hinge.distanceTo(hc)>6.5 && hinge.distanceTo(hc)<9 &&
             finch.distanceTo(fc)>6.5 && finch.distanceTo(fc)<8, "PAIR-PROBE setup-distance");
+        witness(seen, "initial-target-geometry");
+        witness(seen, switch (t.getTestRotation()) {
+            case NONE -> "rotation-none";
+            case CLOCKWISE_90 -> "rotation-clockwise-90";
+            case CLOCKWISE_180 -> "rotation-clockwise-180";
+            case COUNTERCLOCKWISE_90 -> "rotation-counterclockwise-90";
+        });
 
         t.onEachTick(() -> {
             t.assertTrue(hinge.getTarget() == null || hinge.getTarget() == hc, "PAIR-PROBE hinge-wrong-target");
@@ -91,6 +107,19 @@ public final class PairBehavior implements ModInitializer {
             if (moved[0]) walking[1] |= advancing(finch,fStart[0],fc);
             near(t,hp.getHealth(),health[2],"PAIR-PROBE hinge-pig-damaged");
             near(t,fp.getHealth(),health[3],"PAIR-PROBE finch-pig-damaged");
+            // Observe completion milestones, without changing targets, paths, controls,
+            // scheduling, thresholds, assertions, or the canonical success receipt.
+            if (beyond[0] >= 3) witness(seen,"finch-far-minimum");
+            if (selected[0]) witness(seen,"hinge-selected-own-cow");
+            if (selected[1]) witness(seen,"finch-selected-own-cow");
+            if (walking[0]) witness(seen,"hinge-reachable-travel");
+            if (walking[1]) witness(seen,"finch-reachable-travel");
+            if (hc.getHealth()<health[0]) witness(seen,"hinge-cow-wounded");
+            if (fc.getHealth()<health[1]) witness(seen,"finch-cow-wounded");
+            if (hc.getHealth()<health[0] && hc.getLastDamageSource()!=null &&
+                    hc.getLastDamageSource().getEntity()==hinge) witness(seen,"hinge-attributed-damage");
+            if (fc.getHealth()<health[1] && fc.getLastDamageSource()!=null &&
+                    fc.getLastDamageSource().getEntity()==finch) witness(seen,"finch-attributed-damage");
         });
 
         t.runAfterDelay(8,() -> {
@@ -100,6 +129,7 @@ public final class PairBehavior implements ModInitializer {
             fc.snapTo(fc.getX()-3.0,fc.getY(),fc.getZ(),0,0);
             t.assertTrue(finch.distanceTo(fc)>2.5 && finch.distanceTo(fc)<5.6, "PAIR-PROBE missing-finch-positive-control");
             moved[0]=true;
+            witness(seen,"finch-near-control-set");
         });
 
         t.succeedWhen(() -> {

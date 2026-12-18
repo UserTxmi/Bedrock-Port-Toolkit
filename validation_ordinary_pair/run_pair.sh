@@ -16,6 +16,48 @@ args=(--no-daemon --no-build-cache --max-workers=2 --console=plain -Dorg.gradle.
     -Porg.gradle.java.installations.auto-detect=false)
 probe=(python -B -m validation_ordinary_pair.probe)
 
+# Allowlisted information only: do not print matching input, raw log, stack
+# material, entity handles, paths, coordinates or any configured values.
+summarize_server_failure() {
+    local log=$1 code event n=0
+    while IFS= read -r code; do
+        case "$code" in
+            'PAIR-PROBE wrong-id-or-dead'|'PAIR-PROBE registry-or-pathfinder'| \
+            'PAIR-PROBE profile-class'|'PAIR-PROBE initial-health'| \
+            'PAIR-PROBE max-health'|'PAIR-PROBE movement-speed'| \
+            'PAIR-PROBE attack-damage'|'PAIR-PROBE knockback'|'PAIR-PROBE width-x'| \
+            'PAIR-PROBE width-z'|'PAIR-PROBE height'|'PAIR-PROBE gravity'| \
+            'PAIR-PROBE distinct-pushability'|'PAIR-PROBE finch-piston'| \
+            'PAIR-PROBE aliased-mobs'|'PAIR-PROBE setup-distance'| \
+            'PAIR-PROBE hinge-wrong-target'|'PAIR-PROBE finch-wrong-target'| \
+            'PAIR-PROBE finch-outside-range'|'PAIR-PROBE hinge-pig-damaged'| \
+            'PAIR-PROBE finch-pig-damaged'|'PAIR-PROBE missing-finch-range-control'| \
+            'PAIR-PROBE missing-finch-positive-control'|'PAIR-PROBE missing-live-pursuit'| \
+            'PAIR-PROBE no-pursuit-damage'|'PAIR-PROBE wrong-damage-owner'| \
+            'PAIR-PROBE jar-path'|'PAIR-PROBE jar-mod-origin'|'PAIR-PROBE jar-digest'| \
+            'PAIR-PROBE jar-code-source'|'PAIR-PROBE jar-provenance'|'PAIR-PROBE jar-classpath')
+                printf 'static-pair-gate: offline-server assertion=%s\n' "${code#PAIR-PROBE }"
+                n=$((n+1))
+                if (( n >= 3 )); then break; fi ;;
+        esac
+    done < <(LC_ALL=C grep -oE 'PAIR-PROBE [a-z0-9-]+' "$log" | LC_ALL=C awk '!seen[$0]++' || :)
+    if (( n == 0 )); then printf 'static-pair-gate: offline-server assertion=not-captured\n'; fi
+    while IFS= read -r event; do
+        case "$event" in
+            'PAIR-WITNESS jar-origin'|'PAIR-WITNESS registered-physical-both'| \
+            'PAIR-WITNESS initial-target-geometry'|'PAIR-WITNESS rotation-none'| \
+            'PAIR-WITNESS rotation-clockwise-90'|'PAIR-WITNESS rotation-clockwise-180'| \
+            'PAIR-WITNESS rotation-counterclockwise-90'|'PAIR-WITNESS finch-far-minimum'| \
+            'PAIR-WITNESS finch-near-control-set'|'PAIR-WITNESS hinge-selected-own-cow'| \
+            'PAIR-WITNESS finch-selected-own-cow'|'PAIR-WITNESS hinge-reachable-travel'| \
+            'PAIR-WITNESS finch-reachable-travel'|'PAIR-WITNESS hinge-cow-wounded'| \
+            'PAIR-WITNESS finch-cow-wounded'|'PAIR-WITNESS hinge-attributed-damage'| \
+            'PAIR-WITNESS finch-attributed-damage')
+                printf 'static-pair-gate: offline-server witness=%s\n' "${event#PAIR-WITNESS }" ;;
+        esac
+    done < <(LC_ALL=C grep -oE 'PAIR-WITNESS [a-z0-9-]+' "$log" | LC_ALL=C awk '!seen[$0]++' || :)
+}
+
 run_log() {
     local log=$1 rc label=unclassified
     shift
@@ -43,6 +85,7 @@ run_log() {
         fi
     fi
     printf 'static-pair-gate: %s signal=%s\n' "$stage" "$label"
+    if [[ $stage = offline-server ]]; then summarize_server_failure "$log"; fi
     failed "$rc"
     exit "$rc"
 }
