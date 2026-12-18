@@ -612,7 +612,7 @@ def _entity(definition, packs, resources, *, same_id_placer=False, pack_closure=
                             textures=textures, manual=bool(limitations or extra_menu), limitations=tuple(limitations))
 
 
-def _shaped_recipe(body, resolve_item):
+def _shaped_recipe(body, resolve_ingredient, resolve_result):
     _fields(body, {"description", "tags", "pattern", "key", "result", "unlock"}, "recipe fields")
     _require(body.get("tags") == ["crafting_table"], "only crafting_table recipes are supported")
     pattern = body.get("pattern")
@@ -625,18 +625,26 @@ def _shaped_recipe(body, resolve_item):
     key = body.get("key")
     _require(isinstance(key, dict) and key.keys() == symbols, "recipe keys must match pattern symbols")
 
-    def resolve(entry, fields, label):
+    def resolve(entry, fields, label, resolver):
         id_ = _fields(entry, fields, label).get("item")
         _require(_identifier(id_), "invalid recipe item identifier")
-        target = resolve_item(id_)
+        target = resolver(id_)
         _require(target is not None, f"unresolved recipe item: {id_}")
         return target
 
-    ingredients = {symbol: resolve(key[symbol], {"item"}, "ingredient fields")[0] for symbol in sorted(key)}
-    result, stack_limit = resolve(body.get("result"), {"item", "count"}, "result fields")
+    ingredients = {symbol: resolve(key[symbol], {"item"}, "ingredient fields", resolve_ingredient)[0]
+                   for symbol in sorted(key)}
+    result, stack_limit = resolve(body.get("result"), {"item", "count"}, "result fields", resolve_result)
     count = body["result"].get("count", 1)
     _require(type(count) is int and 1 <= count <= stack_limit,
              "recipe count must be an integer from 1 to the result stack limit")
+    # Java can try a mirrored pattern; Bedrock need not. Require an identical
+    # mirrored grid for the new vanilla-ingredient subset. Existing custom
+    # ingredients cannot use the reserved minecraft namespace.
+    if any(identifier.startswith("minecraft:") for identifier in ingredients.values()):
+        for row in pattern:
+            resolved = tuple(ingredients.get(symbol) for symbol in row)
+            _require(resolved == resolved[::-1], "shaped recipes with vanilla ingredients require horizontal symmetry")
     return {"pattern": pattern, "key": ingredients, "result": result, "count": count}
 
 
@@ -667,7 +675,8 @@ def _recipe(definition, custom_item, unsupported_placer):
                 key: value for key, value in body.items() if key != "unlock"
             }}
     if kind == "recipe_shaped":
-        return definition.entry(data=_shaped_recipe(body, custom_item), recipe_advancement=advancement)
+        # Share known ingredient IDs with shapeless crafting, not its output rules.
+        return definition.entry(data=_shaped_recipe(body, crafting_item, custom_item), recipe_advancement=advancement)
     _, payload = convert_recipe(document, crafting_item if kind == "recipe_shapeless" else custom_item)
     return definition.entry(data={}, recipe_json=payload, recipe_advancement=advancement)
 
