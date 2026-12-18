@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "bedrock_port_alpha_probe",
+  "version": "1.0.0",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": [
+      "bedrockport.alphaprobe.AlphaCapture"
+    ]
+  }
+}
