@@ -38,20 +38,20 @@ def _pure_bridge(pack, script):
 
 
 def _linked_consumption_leaf(pack, record, script_paths):
-    """Only the three-member Moon shape: entry → pure bridge → proven leaf."""
+    """Follow one or two pure local imports to the sole registration file."""
     scripts = {script["path"]: script for script in record["scripts"]}
     if (scripts.keys() != set(script_paths) or set(record["graph"]["reachable"]) != scripts.keys()
             or any(not script["complete"] for script in scripts.values())):
         return None
-    entry, = record["entries"]
-    if entry not in scripts:
+    leaf, = record["entries"]
+    if leaf not in scripts:
         return None
-    bridge = _pure_bridge(pack, scripts[entry])
-    if bridge not in scripts or bridge == entry:
-        return None
-    leaf = _pure_bridge(pack, scripts[bridge])
-    if leaf not in scripts or leaf in {entry, bridge}:
-        return None
+    visited = {leaf}
+    for _ in range(len(scripts) - 1):
+        leaf = _pure_bridge(pack, scripts[leaf])
+        if leaf not in scripts or leaf in visited:
+            return None
+        visited.add(leaf)
     script = scripts[leaf]
     if (script["status"] != "recognized" or script["registration_coverage"] != "accounted"
             or len(script["imports"]) != 1):
@@ -69,7 +69,10 @@ def _candidate(plan, pack):
             or any(any(uuid == pack.uuid for uuid, _ in p.dependencies) for p in plan.packs)):
         return None
     scripts = [p for p in pack.files if p.lower().endswith((".js", ".mjs", ".cjs"))]
-    linked = len(scripts) == 3 and all(path.endswith(".js") for path in scripts)
+    # Shortening the pure import chain is supported only in an isolated pack.
+    # Do not broaden the existing two-pack composition gate with this profile.
+    linked = (len(scripts) == 3 or (len(scripts) == 2 and len(plan.packs) == 1)) and all(
+        path.endswith(".js") for path in scripts)
     if len(scripts) != 1 and not linked:
         return None
 

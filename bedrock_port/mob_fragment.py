@@ -37,11 +37,13 @@ def fragment_files(fragment, entity_id):
     return files
 
 
-def _is_linear_age_loop(clip):
+def _is_bounded_age_position(clip):
     # resolve_payload already validates the winning definition, its companion
     # pack, the renderer's number range, and every target bone. Admit only a
-    # continuous offset ramp across the one-second loop qualified in the client.
-    if clip is None or clip["loop"] is not True or clip["duration_seconds"] != 1 or len(clip["bones"]) != 1:
+    # continuous one-second offset ramp that loops or holds its final pose.
+    if clip is None or clip["duration_seconds"] != 1 or len(clip["bones"]) != 1:
+        return False
+    if clip["loop"] is not True and clip["loop"] != "hold_on_last_frame":
         return False
     channels, = clip["bones"].values()
     if channels.keys() != {"position"}:
@@ -92,11 +94,12 @@ def plan_single_mob(plan):
             visual, model, clip, texture = behavior_native.resolve_payload(profile)
             policy = visual["animation_policy"]
             if policy == "entity_age":
-                if not _is_linear_age_loop(clip):
-                    raise InputError("ordinary mob conversion requires one numeric linear position loop "
-                                     "with two continuous keyframes spanning one second")
+                if not _is_bounded_age_position(clip):
+                    raise InputError("ordinary mob conversion requires one numeric linear position track "
+                                     "with two continuous keyframes spanning one second, "
+                                     "and loop true or hold_on_last_frame")
             elif policy != "static" or clip is not None:
-                raise InputError("ordinary mob conversion requires static visuals or a bounded entity-age loop")
+                raise InputError("ordinary mob conversion requires static visuals or bounded entity-age playback")
         except InputError as exc:
             entries[index] = replace(entry, reason=str(exc))
             continue
@@ -119,6 +122,10 @@ def plan_single_mob(plan):
                         animation_selection=visual["selection"]["animation"])
             limitation = ("One summonable mob with an unconditional entity-age position loop; "
                           "no natural spawn, loot, locomotion animation, or animation controllers.")
+            if clip["loop"] == "hold_on_last_frame":
+                data.update(profile="summonable_entity_age_hold_mob", animation_completion="hold_on_last_frame")
+                limitation = ("One summonable mob whose unconditional position animation holds its final pose; "
+                              "no natural spawn, loot, locomotion animation, or animation controllers.")
         entries[index] = replace(entry, reason=None, manual=True, mob=fragment, data=data,
                                  limitations=(limitation, "Native runtime behavior is not verified by conversion."))
     return replace(plan, entries=tuple(entries))

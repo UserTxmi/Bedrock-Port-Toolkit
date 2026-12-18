@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Honor explicit `hold_on_last_frame` for the strict one-second numeric
+  entity-age position track in ordinary `convert`. A
+  [two-client Java check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50283956712)
+  confirmed that Hinge holds the final pose while the loop control restarts.
+  This does not add `loop: false` or arbitrary MoLang support.
+- Allow one pure same-pack side-effect import to a supported single-effect
+  food binding in an isolated behavior pack. The shortened Moon Biscuit
+  fixture produces the same 12 files as the two-import form and compiles
+  against Minecraft Java 26.3. The [in-game check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)
+  used the two-import form only. Neither script is ported, and multi-pack
+  composition still requires two imports on the linked side.
 - Allow an explicitly bound entity-age loop on the supported ordinary mob
   profile: one bone and two numeric linear position keyframes over one
   second. The [Java client check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50268530986)

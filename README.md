@@ -150,20 +150,25 @@ The following are **partial** conversions, not claims about the whole add-on:
   both applied, in source order, only on completion. Cancelling, eating an
   apple, and standing nearby granted neither effect.
 
-  The [Moon Biscuit Java run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)
+  The [two-import Moon Biscuit Java run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)
   kept `callback_probe:moon_biscuit`. Only the eater got Speed after completing
   the 31-tick use. Cancelling, eating an apple, and standing nearby did not
-  grant Speed. This profile requires exactly two literal side-effect import
-  hops with no symbol bindings, then a fully resolved same-pack leaf with
-  one supported consumption effect. Only the item emits (one of four detected
-  entries); all three JavaScript files still report `unsupported`.
+  grant Speed.
 
-  Ordinary conversion can combine one direct and one literal import-chain
-  profile from separate behavior packs. The item and custom component IDs
-  must be distinct, and each binding must apply only one local effect to
-  its own eater. If either binding or their independence cannot be proved,
-  neither food emits. The single-effect paths are unchanged; this is not
-  general multi-pack script support.
+  With just one behavior pack and no other packs, ordinary conversion can
+  follow one or two literal same-pack side-effect imports with no symbol
+  bindings to a fully resolved registration with one supported effect. Only
+  the item emits; the two or three JavaScript files still report
+  `unsupported`. The one-import fixture produced the same 12 generated files
+  byte for byte as the two-import fixture and compiled against Minecraft
+  Java 26.3. The linked in-game run tested only the two-import form.
+
+  Ordinary conversion can combine one direct and one two-import profile
+  from separate behavior packs. The item and custom component IDs must be
+  distinct, and each binding must apply only one local effect to its own
+  eater. If either binding or their independence cannot be proved, neither
+  food emits. The one-import case does not extend multi-pack composition,
+  callback export, or support for two effects on one item.
   In the [composite Java 26.3 run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50262827146),
   one Fabric JAR passed six checks: both foods kept their own effects, the
   cancellation and ordinary-food controls passed, and Hinge registered and
@@ -186,6 +191,15 @@ The following are **partial** conversions, not claims about the whole add-on:
   first-loop samples and one after rollover; the static control had no active
   clip. The separate `generate-mob` command also accepts an explicit
   `--clip` selection for its supported walk-retimed loops.
+
+  An explicitly bound clip of the same strict numeric shape can instead set
+  `"loop": "hold_on_last_frame"`. It plays once by entity age, then holds the
+  final position. Ordinary conversion still rejects `"loop": false` and
+  does not translate arbitrary MoLang. In the
+  [Java 26.3 hold check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50283956712),
+  two clients drew Hinge. The 20-tick `animation.hinge_probe.slide` clip
+  kept its final offset `(-5, -10, 3)` at observed ages 20.10, 24.06, and
+  44.04 ticks, while the loop control restarted. Bedrock was not tested.
 - **Block:** an explicitly dry [non-merging half piece](tests/half_piece_assets/README.md)
   with exact lower/upper boxes and qualifying geometry/material. The
   [Java test](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50246393170)
