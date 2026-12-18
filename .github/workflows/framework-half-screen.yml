@@ -1,0 +1,120 @@
+name: Opt-in non-merging half-block Java GameTest
+on:
+  push:
+    branches: ['framework/half-piece-screen-01']
+    paths: ['.github/workflows/framework-half-screen.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.repository_id == '1476173917'
+      && toJSON(github.event.repository.private) == 'false'
+      && github.ref == 'refs/heads/framework/half-piece-screen-01'
+      && github.event.before == '54d7a4ba57b79c405429b499bf50ac1f64905252'
+      && github.event.created == false
+      && github.event.deleted == false
+      && github.event.forced == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '54d7a4ba57b79c405429b499bf50ac1f64905252'
+          persist-credentials: false
+      - name: Verify isolated input
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = '54d7a4ba57b79c405429b499bf50ac1f64905252'
+          test "$(git rev-parse HEAD^{tree})" = '01ef821935f069fe4d63b73717c172de264349ef'
+          test ! -e .github/workflows/framework-half-screen.yml
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          problem-matcher: true # Keep the Java annotations enabled by setup-java v4.
+      - name: Set a disposable Gradle user home
+        shell: bash
+        run: printf 'GRADLE_USER_HOME=%s\n' "$RUNNER_TEMP/bedrock-port-gradle" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Verify upper and lower placement, shapes and non-merging on the Java server
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage=fixture
+          trap 'rc=$?; echo "::error::Half-block verification stopped at ${stage} (exit ${rc})."; exit "$rc"' ERR
+          scratch=$(mktemp -d "$RUNNER_TEMP/half-fixture.XXXXXX")
+          export HALF_CASE=bedrock_port_gametest:block_half_piece/enamelworks/nonmerging_half
+          export HALF_REPORT="$scratch/java/build/test-results/gameTest/results.xml"
+          python -B -c 'import sys; from pathlib import Path; from tests.test_nonmerging_half import fixture; fixture(Path(sys.argv[1]))' "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input/enamel-works" "$scratch/java" > "$scratch/conversion.json"
+          python -B - "$scratch" <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          rows=json.loads((root/"conversion.json").read_text())["emitted"]
+          if sum(row.get("type")=="block" and row.get("id")=="enamelworks:nonmerging_half" for row in rows)!=1:
+              raise SystemExit("half block not emitted exactly once by convert")
+          files={
+              "src/generated/gametest/java/bedrockport/gametest/GeneratedGameTests.java": "308f7ca17e9ad3e538abc1114a53d2549e0d25f3459de8642c786d6d80535b6e",
+              "src/generated/main/java/bedrockport/generated/NonMergingHalfBlock.java": "bf1eda1a1ea007234055f766d95f353d3ce55cd80dadc5413b9d5e18acbb75af",
+          }
+          for name,want in files.items():
+              if hashlib.sha256((root/"java"/name).read_bytes()).hexdigest()!=want:
+                  raise SystemExit("emitted class differs from reviewed source: "+name)
+          decl=root/"java/src/generated/gametest/resources/data/bedrock_port_gametest/test_instance/block_half_piece/enamelworks/nonmerging_half.json"
+          if json.loads(decl.read_text())["function"]!=os.environ["HALF_CASE"]:
+              raise SystemExit("generated GameTest declaration mismatch")
+          PY
+          # Only limit which test runs; do not replace any generated code or resources.
+          cat > "$scratch/one-case.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              def project = gradle.rootProject
+              project.loom.runs.named('gameTest') {
+                  vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+                  systemProperties.put('fabric-api.gametest.filter', System.getenv('HALF_CASE'))
+                  systemProperties.put('fabric-api.gametest.report-file', System.getenv('HALF_REPORT'))
+              }
+          }
+          GRADLE
+          test ! -e "$HALF_REPORT"
+          stage=server
+          if ! timeout 12m gradle --no-daemon --max-workers=2 --console=plain -p "$scratch/java" -I "$scratch/one-case.gradle" -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false -Porg.gradle.java.installations.auto-detect=false runGameTest > "$scratch/server.log" 2>&1; then
+            tail -n 120 "$scratch/server.log"
+            echo "::error::Java GameTest failed or timed out"
+            exit 1
+          fi
+          stage=evidence
+          python -B - <<'PY'
+          import json, os, subprocess
+          from xml.etree import ElementTree as ET
+          root=ET.parse(os.environ["HALF_REPORT"]).getroot()
+          cases=list(root.iter("testcase"))
+          want=os.environ["HALF_CASE"]
+          if root.tag not in {"testsuite","testsuites"} or [row.get("name") for row in cases]!=[want]:
+              raise ValueError("expected only the named half-block case; missing/duplicate/extra tests")
+          if any(n.tag in {"skipped","error","failure","disabled"} or
+                 any(n.get(key) not in {None,"0"} for key in ("skipped","disabled","errors","failures"))
+                 for n in root.iter()):
+              raise ValueError("unsuccessful case in XML")
+          if cases[0].get("status","").lower() not in {"","pass","passed","run","success"}:
+              raise ValueError("case not executed successfully")
+          msg=json.dumps({"java_half_piece":"verified","case":want,"passed":1,"runtime":"Minecraft Java 26.3",
+                          "workload":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+                          "workload_tree":subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip()},sort_keys=True)
+          print(msg)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as report:
+              report.write("Java fixture only. No Bedrock, water interaction or general slab parity claim.\n\n"+msg+"\n")
+          PY
