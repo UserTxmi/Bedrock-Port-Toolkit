@@ -415,13 +415,13 @@ jobs:
           python -B -m bedrock_port generate-mechanic "$scratch/input" "$scratch/candidate" \
             --item callback_probe:moon_biscuit --component callback_probe:after_biscuit \
             > "$scratch/generation.json"
-          python -B -m tests.callback_probe prepare "$scratch/candidate" "$scratch/server"
+          python -B -m tests.roadmap_behavior_assets.offhand prepare "$scratch/candidate" "$scratch/server"
           export MECHANIC_PROBE_ASSETS="$scratch/server/overlay"
           gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/server/project" \
             -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
             -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
             -Porg.gradle.java.installations.auto-detect=false build runGameTest
-          python -B -m tests.mechanic_probe check "$scratch/server/results.xml"
+          python -B -m tests.roadmap_behavior_assets.offhand check "$scratch/server/results.xml"
       - name: Verify callback integration in an existing Fabric host and strict helper generation
         timeout-minutes: 12
         shell: bash
