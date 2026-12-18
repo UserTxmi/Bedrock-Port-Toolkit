@@ -21,7 +21,7 @@ class ScriptModeContractTests(unittest.TestCase):
         self.assertEqual(completed.stderr, b"")
         return json.loads(completed.stdout)
 
-    def test_same_binding_is_recognized_only_until_explicit_mechanic_generation(self):
+    def test_same_binding_emits_in_both_routes_without_claiming_scripts_or_runtime(self):
         recognized = self.cli("analyze-scripts")
         pack, = recognized["packs"]
         pattern, = pack["patterns"]
@@ -35,9 +35,13 @@ class ScriptModeContractTests(unittest.TestCase):
             project = Path(directory) / "whole-addon"
             converted = self.cli("convert", project)
             item, = [entry for entry in converted["inventory"]["entries"] if entry["id"] == _ITEM]
-            self.assertEqual(item["status"], "unsupported")
-            self.assertEqual(converted["emitted"], [])
-            self.assertFalse((project / _MODEL).exists())
+            self.assertEqual((item["status"], item["compatibility"], item["data"]["runtime_validation"]),
+                             ("planned", "manual", "not_run"))
+            self.assertEqual([(row["type"], row["id"]) for row in converted["emitted"]], [("item", _ITEM)])
+            scripts = [row for row in converted["inventory"]["entries"] if row["type"] == "scripts"]
+            self.assertEqual([row["status"] for row in scripts], ["unsupported"] * 3)
+            self.assertEqual(converted["inventory"]["packs"][0]["whole_pack"]["status"], "blocked")
+            self.assertTrue((project / _MODEL).is_file())
 
             mechanic = Path(directory) / "selected-branch"
             generated = self.cli("generate-mechanic", mechanic, "--item", _ITEM, "--component", _COMPONENT)
@@ -53,4 +57,4 @@ class ScriptModeContractTests(unittest.TestCase):
             self.assertEqual(generated["metrics"]["behaviors_verified_in_game"], 0)
             self.assertEqual(json.loads((mechanic / "mechanic-report.json").read_bytes()), generated)
             self.assertTrue((mechanic / _MODEL).is_file())
-            self.assertFalse((project / _MODEL).exists())
+            self.assertFalse((project / "mechanic-report.json").exists())
