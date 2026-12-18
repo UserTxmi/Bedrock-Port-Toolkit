@@ -1,15 +1,16 @@
 """Report conservative static non-emission causes for an authored Bedrock fixture.
 
 Run from the repository root: python -B -m tools.report_fixture_portability INPUT
-Only the three public read-only JSON commands are used. No projects or native
-tests are run. Denominator: legacy inspect entries with status "unsupported",
-including manual entries with no planned output; unified-only nodes are separate.
+Uses the same read-only analysis as inspect and plan-port, sharing one inventory
+within this invocation. No projects or native tests are run. Denominator: legacy
+inspect entries with status "unsupported", including manual entries with no
+planned output. Unified-only nodes are separate.
+Pass --evidence-notes to show other referenced non-emitting recipe inputs/outputs
+and declarative-only assessments separately from the converter's recorded cause.
 """
 import argparse
 from collections import Counter, defaultdict, deque
 import json
-import subprocess
-import sys
 
 
 def _identity(row, kind_field):
@@ -47,7 +48,7 @@ def _direct_reason(legacy, requirements):
     return None
 
 
-def build_report(legacy, inventory, plan):
+def build_report(legacy, inventory, plan, *, evidence_notes=False):
     """Reconcile same-input public JSON without making inference from display IDs."""
     nodes = inventory["nodes"]
     by_key = {node["key"]: node for node in nodes}
@@ -62,13 +63,13 @@ def build_report(legacy, inventory, plan):
 
     # A source-reference edge corroborates a stated failing ID. A required
     # atlas edge or an advisory/validation edge cannot establish this.
-    incoming = defaultdict(lambda: defaultdict(set))
+    incoming = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
     for edge in inventory["edges"]:
         evidence = edge["evidence"]
         if (_proven_implementation(edge) and evidence.get("kind") == "source_reference"
                 and isinstance(evidence.get("value"), str)):
             field = evidence.get("field")
-            incoming[edge["dependent"], evidence["value"]][edge["prerequisite"]].update(
+            incoming[edge["dependent"]][evidence["value"]][edge["prerequisite"]].update(
                 [field] if isinstance(field, str) else [])
 
     legacy_counts = Counter(_identity(row, "type") for row in legacy["entries"])
@@ -109,7 +110,7 @@ def build_report(legacy, inventory, plan):
         target = _item_reference(finding["converter_reason"])
         if not target or finding["attribution"] != "unknown":
             continue
-        providers = {provider: fields for provider, fields in incoming[key, target].items()
+        providers = {provider: fields for provider, fields in incoming[key][target].items()
                      if provider in by_key and by_key[provider].get("id") == target}
         if len(providers) == 1:
             provider, fields = next(iter(providers.items()))
@@ -129,9 +130,34 @@ def build_report(legacy, inventory, plan):
             )
             known_roots.append(key)
 
+    # Optional context is not attribution. A converter may stop at its first
+    # failed ingredient before ever checking another ingredient or the output.
+    if evidence_notes:
+        for row, finding in zip(excluded, findings):
+            key = finding["node_key"]
+            if key is None:
+                continue
+            if (eligibility := row.get("individual_eligibility", {})).get("basis") == "declarative_only":
+                finding["individual_eligibility"] = eligibility
+            if finding["attribution"] != "dependent" or not finding["type"].startswith("recipe_"):
+                continue
+            reported = finding["dependency"]["prerequisite_node_key"]
+            others = []
+            for target, providers in sorted(incoming[key].items()):
+                # Discard ambiguous, unjoined, already reported or self references;
+                # don't discard a second provider just because it can be emitted.
+                if len(providers) != 1:
+                    continue
+                provider, fields = next(iter(providers.items()))
+                if provider not in matched or provider in (reported, key) or matched[provider]["id"] != target:
+                    continue
+                others.append({"node_key": provider, "referenced_id": target, "evidence_fields": sorted(fields)})
+            if others:
+                finding["other_referenced_non_emitting_entries"] = others
+
     counts = Counter(finding["attribution"] for finding in findings)
     emissions = Counter(node["emission"] for node in nodes)
-    return {
+    report = {
         "schema_version": 1,
         "validation": {"static": "inspected", "generated": "not_run", "native": "not_run", "parity": "not_verified"},
         "counts": {"legacy_no_emission_entries": len(findings),
@@ -140,17 +166,30 @@ def build_report(legacy, inventory, plan):
         "unified_not_planned_without_unique_finding": emissions["not_planned"] - len(matched),
         "findings": findings,
     }
+    if evidence_notes:
+        report["whole_pack_notes"] = {
+            pack["uuid"]: pack["whole_pack"] for pack in legacy["packs"] if "whole_pack" in pack}
+    return report
 
 
-def _json_command(*args):
-    output = subprocess.run([sys.executable, "-B", "-m", "bedrock_port", *args],
-                            capture_output=True, text=True, encoding="utf-8", check=False)
-    if output.returncode:
-        raise ValueError(output.stderr.strip() or f"{args[0]} exited {output.returncode}")
-    document = json.loads(output.stdout)
-    if not isinstance(document, dict):
-        raise ValueError(f"{args[0]} did not return a JSON object")
-    return document
+def _report_input(source, *, evidence_notes):
+    from bedrock_port.planner import plan_addon
+    from bedrock_port.port_inventory import unified_inventory
+    from bedrock_port.port_schedule import plan_inventory
+    from bedrock_port.reader import InputError
+
+    try:
+        legacy = plan_addon(source, rotation=0).report()
+        inventory = unified_inventory(source)
+        # The default CLI plan has no host observations and uses impact ordering.
+        try:
+            held = plan_inventory(inventory, priority="impact")["held"]
+        except ValueError as error:
+            raise InputError(str(error)) from error
+    except (InputError, OSError) as error:
+        # Preserve the diagnostic formerly forwarded from inspect or plan-port.
+        raise ValueError(f"error: {error}".strip()) from error
+    return build_report(legacy, inventory, {"held": held}, evidence_notes=evidence_notes)
 
 
 def main(argv=None):
@@ -159,13 +198,12 @@ def main(argv=None):
         epilog="Use a stable input. The tool does not convert packages, run Gradle, "
                "modify files, or verify Minecraft parity. It writes JSON to stdout.")
     parser.add_argument("input", help="unpacked fixture or .mcaddon/.mcpack archive")
+    parser.add_argument("--evidence-notes", action="store_true",
+                        help="include declarative-only notes and other referenced non-emitting entries; "
+                             "these do not change the cause or counts")
     args = parser.parse_args(argv)
     try:
-        report = build_report(
-            _json_command("inspect", "--", args.input),
-            _json_command("inspect", "--unified", "--details", "--", args.input),
-            _json_command("plan-port", "--details", "--", args.input),
-        )
+        report = _report_input(args.input, evidence_notes=args.evidence_notes)
     except (KeyError, OSError, TypeError, UnicodeError, ValueError) as error:
         parser.exit(2, f"{parser.prog}: {error}\n")
     print(json.dumps(report, ensure_ascii=True, indent=2, sort_keys=True))
