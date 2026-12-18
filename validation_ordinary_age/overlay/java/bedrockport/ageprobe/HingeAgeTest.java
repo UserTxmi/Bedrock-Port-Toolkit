@@ -17,6 +17,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState.SelectedGameMode;
+import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -39,6 +40,15 @@ public final class HingeAgeTest implements FabricClientGameTest {
 
     public static boolean isHinge(EntityType<?> type) { return target != null && type == target; }
 
+    static boolean hasVisibleAuthoredCube(ModelPart bone, int expectedParts) {
+        // The authored fixture has one direct cube0 leaf per bone. PreviewModel
+        // puts geometry on those leaves; ModelPart.isEmpty checks only local cubes.
+        if (!bone.visible || bone.skipDraw || !bone.hasChild("cube0")
+                || bone.getAllParts().size() != expectedParts) return false;
+        var cube = bone.getChild("cube0");
+        return cube.visible && !cube.skipDraw && !cube.isEmpty() && cube.getAllParts().size() == 1;
+    }
+
     // The draw and completion callbacks run on the client thread.
     public static void observe(ModelFeatureRenderer.Submit<?> submit, LivingEntityRenderState state) {
         if (draws.size() == WINDOWS.length) return;
@@ -55,9 +65,10 @@ public final class HingeAgeTest implements FabricClientGameTest {
         var ground = root.getChild("ground");
         var stem = ground.getChild("bone0");
         var tip = stem.getChild("bone1");
-        if (state.isInvisible || !root.visible || !ground.visible || !stem.visible || stem.skipDraw ||
-            stem.isEmpty() || !tip.visible || tip.skipDraw || tip.isEmpty())
-            throw new AssertionError("Ordinary Hinge produced no visible stem/tip geometry");
+        // Stem contains itself, its cube leaf, and the tip with its cube leaf.
+        if (state.isInvisible || !root.visible || !ground.visible ||
+            !hasVisibleAuthoredCube(stem, 4) || !hasVisibleAuthoredCube(tip, 2))
+            throw new AssertionError("Ordinary Hinge produced no visible authored stem/tip cube leaves");
         try (var resource = Minecraft.getInstance().getResourceManager().getResource(TEXTURE)
                  .orElseThrow(() -> new AssertionError("Missing loaded texture " + TEXTURE)).open()) {
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(resource.readAllBytes()));
