@@ -1,0 +1,79 @@
+import org.gradle.api.GradleException
+
+// Harness only. Same sealed ordinary JAR in a server and client launcher with no product sources.
+gradle.rootProject { project ->
+    project.pluginManager.withPlugin('net.fabricmc.fabric-loom') {
+        def lane = System.getenv('BPT_PAIR_LANE')
+        def home = new File(System.getenv('BPT_PAIR_HARNESS'))
+        def original = new File(System.getenv('BPT_PAIR_TEST_SOURCE'))
+        def assets = new File(System.getenv('BPT_PAIR_ASSETS'))
+        def jar = new File(System.getenv('BPT_PAIR_JAR')).getCanonicalFile()
+        def sha = System.getenv('BPT_PAIR_SHA')
+        if (!(lane in ['server', 'client']) || !jar.isFile() || !jar.name.endsWith('.jar') ||
+                sha == null || !(sha ==~ /[0-9a-f]{64}/) ||
+                jar.toPath().startsWith(project.projectDir.toPath()) || project.file('src').exists())
+            throw new GradleException('PAIR-PROBE launcher-input')
+        def shared = new File(home,'shared')
+        def code = new File(new File(home,lane),'java')
+        if (lane == 'server') {
+            project.afterEvaluate {
+                project.sourceSets.gametest.java.setSrcDirs([shared,code,original])
+                project.sourceSets.gametest.resources.setSrcDirs([assets])
+                project.dependencies.add('gametestRuntimeOnly',project.files(jar))
+                project.loom.runs.named('gameTest') {
+                    runDir 'pair-server'
+                    vmArgs '-Xmx2g','-XX:ActiveProcessorCount=4','-Djava.awt.headless=true'
+                    systemProperties.put('fabric-api.gametest.filter','bedrock_port_gametest:*')
+                    systemProperties.put('fabric-api.gametest.report-file',System.getenv('BPT_PAIR_XML'))
+                    systemProperties.put('bpt.pair.jar',jar.absolutePath)
+                    systemProperties.put('bpt.pair.sha',sha)
+                    systemProperties.put('bpt.pair.server',System.getenv('BPT_PAIR_REPORT'))
+                }
+            }
+        } else {
+            def probe = project.sourceSets.create('pairProbe') {
+                java.setSrcDirs([shared,code])
+                resources.setSrcDirs([assets])
+                compileClasspath += project.sourceSets.main.output + project.sourceSets.main.compileClasspath
+                runtimeClasspath += project.sourceSets.main.runtimeClasspath
+            }
+            project.dependencies.add(probe.implementationConfigurationName,
+                project.extensions.getByName('fabricApi').module('fabric-client-gametest-api-v1','0.167.0+26.3'))
+            project.dependencies.add(probe.runtimeOnlyConfigurationName,project.files(jar))
+            project.loom.with {
+                mods.create('bedrock_port_pair_probe') { sourceSet probe }
+                runs.named('client') {
+                    source probe
+                    runDir 'pair-client'
+                    ideConfigGenerated false
+                    vmArgs '-Xmx2g','-XX:ActiveProcessorCount=4'
+                    property 'fabric.client.gametest','true'
+                    property 'fabric.client.gametest.modid','bedrock_port_pair_probe'
+                    property 'fabric.client.gametest.testModResourcesPath',assets.absolutePath
+                    property 'bpt.pair.jar',jar.absolutePath
+                    property 'bpt.pair.sha',sha
+                    property 'bpt.pair.client',System.getenv('BPT_PAIR_REPORT')
+                }
+            }
+        }
+        gradle.projectsEvaluated {
+            if (!project.sourceSets.main.allSource.files.isEmpty()) throw new GradleException('PAIR-PROBE product-src-leak')
+            def run = lane=='server' ? 'runGameTest' : 'runClient'
+            def assertClasspath = { task ->
+                if (task.classpath.files.count { it.getCanonicalFile()==jar } != 1 || project.sourceSets.main.output.files.any {
+                      new File(it,'fabric.mod.json').exists() || new File(it,'bedrockport/generated').exists()
+                    }) throw new GradleException('PAIR-PROBE jar-classpath')
+            }
+            project.tasks.named(run) { task ->
+                task.doFirst { assertClasspath(task) }
+                if (System.getenv('BPT_PAIR_WARM_ONLY')=='true') task.onlyIf {
+                    assertClasspath(task)
+                    task.jvmArgumentProviders.each { it.asArguments() }
+                    task.argumentProviders.each { it.asArguments() }
+                    logger.lifecycle("pair-warm-only: ${task.name} skipped")
+                    return false
+                }
+            }
+        }
+    }
+}
