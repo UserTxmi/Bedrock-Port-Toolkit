@@ -1,0 +1,54 @@
+name: Isolated ordinary dual-effect orders
+on:
+  push:
+    branches: ['framework/ordinary-dual-screen-01']
+    paths: ['.github/workflows/framework-ordinary-dual-screen.yml']
+permissions:
+  contents: read
+jobs:
+  ordinary-dual:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.repository_id == '1476173917'
+      && toJSON(github.event.repository.private) == 'false'
+      && github.ref == 'refs/heads/framework/ordinary-dual-screen-01'
+      && github.event.before == '4bf20d57c3900d02125fe635e4508da6c2f3c6ae'
+      && github.event.created == false
+      && github.event.deleted == false
+      && github.event.forced == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '4bf20d57c3900d02125fe635e4508da6c2f3c6ae'
+          persist-credentials: false
+      - name: Verify exact isolated product and probe input
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = '4bf20d57c3900d02125fe635e4508da6c2f3c6ae'
+          test "$(git rev-parse HEAD^{tree})" = 'a98ffc0369e2c39a061c63b00f4eaf2404a0395c'
+          test "$(git cat-file -t HEAD:validation_ordinary_dual)" = tree
+          product=$(git ls-tree HEAD | awk -F '\t' '$2 != "validation_ordinary_dual"' | git mktree)
+          test "$product" = '6284180ac860961155a07ee0c327f4c7ca2ba36e'
+          test ! -e .github/workflows/framework-ordinary-dual-screen.yml
+          test "$(git rev-parse HEAD:.github/workflows/ci.yml)" = '3396eee2ed85a875b8c6c2b1d15f124f92a87fc6'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Verify both authored orders in two fresh JVM servers
+        shell: bash
+        run: bash validation_ordinary_dual/run_dual.sh
