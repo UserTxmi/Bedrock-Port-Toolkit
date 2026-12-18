@@ -133,6 +133,17 @@ The following are **partial** conversions, not claims about the whole add-on:
   hops with no symbol bindings, then a fully resolved same-pack leaf with
   one supported consumption effect. Only the item emits (one of four detected
   entries); all three JavaScript files still report `unsupported`.
+
+  Ordinary conversion can combine one direct and one literal import-chain
+  profile from separate behavior packs. The item and custom component IDs
+  must be distinct, and each binding must apply only one local effect to
+  its own eater. If either binding or their independence cannot be proved,
+  neither food emits. Inputs with zero or one script-bearing behavior pack
+  keep the existing behavior; this is not general multi-pack script support.
+  In the [composite Java 26.3 run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50262827146),
+  one Fabric JAR passed six checks: both foods kept their own effects, the
+  cancellation and ordinary-food controls passed, and Hinge registered and
+  spawned. All four source JavaScript files remained `unsupported`.
 - **Entity:** one eligible behavior entity with a uniquely linked static
   model and texture, no competing ID and no active animation. The [ordinary
   Hinge check](tests/convert_mob_probe.md) exercised `behavior_probe:hinge`:
@@ -155,8 +166,9 @@ this checkout. On the [same eight original fixtures](tools/score_conversion_corp
 ordinary conversion reported output for **28 of 38 detected entries**, up
 from 25. The new emissions are the Star Cracker and Moon Biscuit items and
 the Hinge entity, all partial. This counts reported output, not the fraction of
-an arbitrary add-on that will work. The runtime checks above use Java 26.3
-with Fabric, not native Bedrock.
+an arbitrary add-on that will work. The composite check is a separate runtime
+test, not a ninth corpus fixture. These runtime checks use Java 26.3 with
+Fabric, not native Bedrock.
 
 ## Inventory, plan, and compare an existing project
 

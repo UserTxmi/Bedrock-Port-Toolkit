@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Allow one direct and one literal import-chain food profile to share a
+  generated Fabric project when their bindings are independent. An ineligible
+  pair emits neither food. [Six Java checks in one JAR](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50262827146)
+  verified each food's own effect alongside Hinge. The four JavaScript
+  sources remain unsupported, and the eight-fixture score is unchanged.
 - Partially convert Moon Biscuit under its original ID using two literal
   same-pack side-effect imports and one supported consumption binding.
   [Java](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)

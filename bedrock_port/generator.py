@@ -5,7 +5,7 @@ from pathlib import Path
 from .biome_native import biome_resources, custom_rule_resources
 from . import half_piece
 from .block_rules import render_registration, render_resources
-from .consume_fragment import CONSUMPTION_JAVA, ConsumptionEntry
+from .consume_fragment import CONSUMPTION_JAVA, CONSUMPTION_PACKAGE, ConsumptionEntry
 from .custom_biomes import CustomBiomePlan, CustomBiomeRulePlan
 from .equipment import render_equipment_item_model, render_equipment_registration
 from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
@@ -219,6 +219,7 @@ def _attach_feature(identifier, rule):
 def _project_files(entries):
     files = {"settings.gradle": _SETTINGS.encode(), "build.gradle": _BUILD.encode()}
     item_registrations = []
+    consumption = []
     has_glint = False
     block_registrations = []
     feature_attachments = []
@@ -325,11 +326,9 @@ def _project_files(entries):
         assets = f"assets/{namespace}"
         model = f"{namespace}:{kind}/{name}"
         if isinstance(entry, ConsumptionEntry):
-            java_path = f"{GENERATED}/{CONSUMPTION_JAVA}"
-            if java_path in files:
-                raise InputError("only one proven consumption registration is supported")
-            files[java_path] = entry.java
-            item_registrations.append("        new bedrockport.generated.consumption.MechanicMod().onInitialize();")
+            if not consumption:
+                item_registrations.append(f"        new {CONSUMPTION_PACKAGE}.MechanicMod().onInitialize();")
+            consumption.append((namespace, name, data["food"], *entry.opcode))
             resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
             resource(f"{assets}/models/item/{name}.json",
                      {"parent": "minecraft:item/generated", "textures": {"layer0": "minecraft:item/cookie"}})
@@ -402,6 +401,17 @@ def _project_files(entries):
             resource(path, loot)
         for locale, translation in data["names"].items():
             languages.setdefault((namespace, locale.lower()), {})[f"{kind}.{namespace}.{name}"] = translation
+
+    if consumption:
+        from . import script_java
+
+        if len(consumption) == 1:
+            source = script_java.source(CONSUMPTION_PACKAGE, *consumption[0])
+        elif len(consumption) == 2 and consumption[0][:2] != consumption[1][:2]:
+            source = script_java.pair_source(CONSUMPTION_PACKAGE, consumption)
+        else:
+            raise InputError("expected one or two distinct proven consumption registrations")
+        files[f"{GENERATED}/{CONSUMPTION_JAVA}"] = source.encode()
 
     for identifier, path in template_paths.items():
         if path not in files:

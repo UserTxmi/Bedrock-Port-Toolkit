@@ -141,7 +141,8 @@ class LinkedConsumptionTests(unittest.TestCase):
         combo = self.root / "two-script-packs"
         build_star(combo / "star")
         self.addon.rename(combo / "moon")
-        self.assertEqual(self.invoke("convert", combo, self.output)["emitted"], [])
+        self.assertEqual({row["id"] for row in self.invoke("convert", combo, self.output)["emitted"]},
+                         {ITEM, "mechanic_probe:star_cracker"})
 
     def test_case_alias_and_manual_generated_assets_refuse_without_writes(self):
         for path, error in (("java/bedrockport/generated/consumption/MECHANICMOD.JAVA", "helper"),
