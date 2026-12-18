@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from .biome_native import biome_resources, custom_rule_resources
+from . import half_piece
 from .block_rules import render_registration, render_resources
 from .custom_biomes import CustomBiomePlan, CustomBiomeRulePlan
 from .equipment import render_equipment_item_model, render_equipment_registration
@@ -343,8 +344,10 @@ def _project_files(entries):
                     "textures": {"all": model}})
             else:
                 if (block_plan.status != "planned" or block_plan.id != entry.id
-                        or block_plan.family not in ("pillar", "slab", "stairs", "wall")):
+                        or block_plan.family not in ("pillar", "slab", "stairs", "wall", "half_piece")):
                     raise InputError(f"invalid block plan: {entry.id}")
+                if block_plan.family == "half_piece":
+                    files[f"{GENERATED}/java/{half_piece.SOURCE}"] = half_piece.JAVA
                 base = block_plan.base_block
                 if block_plan.family == "stairs" and not _identifier(base):
                     raise InputError(f"unresolved stair base: {base}")

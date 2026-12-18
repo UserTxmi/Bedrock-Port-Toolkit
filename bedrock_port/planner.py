@@ -6,7 +6,7 @@ import re
 import struct
 import zlib
 
-from . import eligibility
+from . import eligibility, half_piece
 from .block_rules import BlockPlan, plan_block
 from .custom_biomes import CustomBiomePlan
 from .equipment import EquipmentPlan, plan_equipment
@@ -325,6 +325,20 @@ class _Resources:
     def __init__(self):
         # A shared atlas/locale/PNG is parsed once regardless of how many entities use it.
         self.parsed = {}
+        self.half_model_paths = {}
+        self.half_texture_checks = {}
+
+    def half_model_path(self, pack):
+        if pack.uuid not in self.half_model_paths:
+            paths = [p for p in pack.files if p.startswith("models/") and p.endswith(".json")]
+            self.half_model_paths[pack.uuid] = paths[0] if len(paths) == 1 and paths[0].startswith("models/blocks/") else None
+        return self.half_model_paths[pack.uuid]
+
+    def half_texture_ok(self, pack, path, raw):
+        key = (pack.uuid, path)
+        if key not in self.half_texture_checks:
+            self.half_texture_checks[key] = half_piece.uniform_opaque(raw)
+        return self.half_texture_checks[key]
 
     def read(self, pack, path, parse=None):
         key = pack.uuid, path
@@ -458,10 +472,24 @@ def _entity(definition, packs, resources, *, same_id_placer=False):
     elif definition.native_shape:
         _require(isinstance(components, dict), "components must be an object")
         shape_body = {**body, "components": {key: value for key, value in components.items() if key != "minecraft:loot"}}
-        block_plan = plan_block({**definition.document, "minecraft:block": shape_body})
+        half_texture = None
+        if (body["description"].get("traits") == half_piece.TRAIT
+                and isinstance(components.get("minecraft:geometry"), str)
+                and components["minecraft:geometry"].startswith("geometry.")):
+            try:
+                if any(p.startswith("scripts/") for p in definition.pack.files):
+                    raise InputError("non-merging half block: pack contains scripts")
+                key, half_texture = half_piece.material(definition.document, packs, resources)
+            except InputError as exc:
+                return definition.entry(reason=str(exc), manual=True)
+            block_plan = BlockPlan(definition.id, "half_piece", (key,))
+            limitations.append("Only non-merging placement, geometry, outline and collision are mapped; native Bedrock parity is not verified.")
+        else:
+            block_plan = plan_block({**definition.document, "minecraft:block": shape_body})
         if block_plan.status == "manual":
             return definition.entry(reason=block_plan.reason, manual=True)
-        resolved = {key: resources.texture(packs, kind, key) for key in block_plan.texture_keys}
+        resolved = ({block_plan.texture_keys[0]: half_texture} if half_texture is not None else
+                    {key: resources.texture(packs, kind, key) for key in block_plan.texture_keys})
         textures = {key: raw for key, (_, raw) in resolved.items()}
         path, texture = resolved[block_plan.texture_keys[0]]
     else:

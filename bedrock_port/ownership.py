@@ -11,6 +11,7 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
+from . import half_piece
 from .block_rules import PILLAR_HORIZONTAL_MODELS
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
@@ -39,6 +40,7 @@ _FIXED_OUTPUTS = {
     f"{GENERATED}/resources/data/minecraft/tags/block/walls.json",
     f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
     *(path for _, path in RUNTIME_HELPERS.values()),
+    f"{GENERATED}/java/{half_piece.SOURCE}",
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
@@ -50,7 +52,7 @@ _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block|block/pillar_end)/([^/]+)\.png",
     rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|advancement/recipes|loot_table/blocks)/([^/]+)\.json",
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
-    r"(?:item|item_equipment|block|block_pillar|block_slab|block_stairs|block_wall|"
+    r"(?:item|item_equipment|block|block_pillar|block_half_piece|block_slab|block_stairs|block_wall|"
     r"recipe_shaped|recipe_shapeless|recipe_furnace)/([^/]+)/([^/]+)\.json",
 )))
 _STRUCTURE_NBT_OUTPUT = re.compile(rf"{GENERATED}/resources/data/([^/]+)/structure/(.+)\.nbt")
