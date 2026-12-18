@@ -39,34 +39,41 @@ public final class TargetVisibility implements ModInitializer {
         if (!(entity instanceof PathfinderMob mob)) throw test.assertionException("Expected pathfinding Hinge");
         var cow = test.spawnWithNoFreeWill(EntityTypes.COW, 8, 1, 6);
         var start = mob.position();
+        var cowStart = cow.position();
         var health = cow.getHealth();
 
-        test.assertTrue(mob.distanceTo(cow) < 10 && mob.hasLineOfSight(cow) != alwaysClosed,
-            "Setup must keep the cow in range and give it the prescribed line of sight");
+        // Use a single observer. succeed() discards both entities synchronously, and
+        // GameTest does not promise any ordering between callbacks due on the same tick.
         test.onEachTick(() -> {
-            test.assertTrue(mob.distanceTo(cow) < 10 && cow.isAlive() && cow.getHealth() == health,
-                "Cow must stay alive, unwounded and within both range limits");
-            test.assertTrue(mob.position().distanceTo(start) < 0.25,
-                "Use the Hinge goals variant without pursuit; it must stay still");
-            test.assertTrue(mob.getTarget() == null || mob.getTarget() == cow, "Unexpected target");
-            if (alwaysClosed || (test.getTick() >= 30 && test.getTick() < 55)) {
-                test.assertTrue(!mob.hasLineOfSight(cow), "Expected the same in-range cow to remain shielded");
-                test.assertTrue(mob.getTarget() == null, "Hinge picked or retained the cow behind the wall");
+            var tick = test.getTick();
+            var distance = mob.distanceTo(cow);
+            var state = " (tick=" + tick + ", hinge=" + mob.position() + ", cow=" + cow.position()
+                + ", distance=" + distance + ", health=" + cow.getHealth() + "/" + health
+                + ", removal=" + cow.getRemovalReason() + ")";
+            test.assertTrue(cow.isAlive(), "Cow must remain alive" + state);
+            test.assertTrue(cow.getHealth() == health, "Cow was wounded" + state);
+            test.assertTrue(distance < 10, "Cow must remain within both 10-block range limits" + state);
+            test.assertTrue(cow.position().distanceTo(cowStart) < 0.25, "Cow left its starting position" + state);
+            test.assertTrue(mob.position().distanceTo(start) < 0.25, "Target-only Hinge moved" + state);
+            test.assertTrue(mob.getTarget() == null || mob.getTarget() == cow, "Unexpected target" + state);
+
+            // Sample before changing blocks: shut after tick 15's sample and reopen after tick 55's.
+            var blocked = alwaysClosed || (tick > 15 && tick <= 55);
+            test.assertTrue(mob.hasLineOfSight(cow) != blocked, "Unexpected line of sight" + state);
+            if (alwaysClosed || (tick >= 30 && tick <= 55)) {
+                test.assertTrue(mob.getTarget() == null, "Hinge picked or retained the shielded cow" + state);
             }
-        });
-        if (!alwaysClosed) {
-            test.runAfterDelay(15, () -> {
-                test.assertTrue(mob.hasLineOfSight(cow) && mob.getTarget() == cow,
-                    "The visible cow must be acquired before closing the barrier");
+            if (!alwaysClosed && tick == 15) {
+                test.assertTrue(mob.getTarget() == cow, "Visible cow not acquired before occlusion" + state);
                 barrier(test, true);
-            });
-            test.runAfterDelay(55, () -> barrier(test, false));
-        }
-        test.runAfterDelay(75, () -> {
-            test.assertTrue(mob.hasLineOfSight(cow) != alwaysClosed, "Unexpected final visibility");
-            test.assertTrue(alwaysClosed ? mob.getTarget() == null : mob.getTarget() == cow,
-                alwaysClosed ? "Shielded cow became a target" : "Hinge did not reacquire the visible cow");
-            test.succeed();
+            } else if (!alwaysClosed && tick == 55) {
+                barrier(test, false);
+            }
+            if (tick == 75) {
+                test.assertTrue(alwaysClosed ? mob.getTarget() == null : mob.getTarget() == cow,
+                    (alwaysClosed ? "Shielded cow became a target" : "Hinge did not reacquire the visible cow") + state);
+                test.succeed(); // Last operation, after all observations including the tick-75 checks.
+            }
         });
     }
 }

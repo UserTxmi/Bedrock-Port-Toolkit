@@ -5,7 +5,11 @@ keeps one stationary, in-range cow in the same place and changes only line of si
 already-supported Hinge `--goals` fixture (no melee or other movement goal). An ordinary stone barrier is
 inserted after the mob acquires the cow. A quiet window requires a null target on every observed tick.
 After reopening the barrier the same cow must become the target again. A second, always-closed arena
-must never acquire. No test sets the target, edits the generated project or changes the converter.
+must never acquire. A single observer checks the same live, unwounded cow on every tick, including
+the final tick, before reporting success. A separate same-tick callback is unsafe: success discards
+entities in the arena immediately, so an observer might otherwise read a cow that the test itself
+has already removed. Diagnostics give positions, distance, health and removal reason at the failing tick.
+No test sets the target, edits the generated project or changes the converter.
 
 From the repository root in an authorized warmed JDK 25/Gradle Minecraft Java runner:
 
