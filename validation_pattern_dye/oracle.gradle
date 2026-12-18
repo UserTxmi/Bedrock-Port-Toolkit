@@ -1,0 +1,41 @@
+// Temporal server test source sets only. The product is a separately built ordinary JAR.
+gradle.projectsEvaluated {
+    def p=gradle.rootProject
+    def product=new File(System.getenv("BPT_PATTERN_JAR")).getCanonicalFile()
+    def digest=System.getenv("BPT_PATTERN_SHA")
+    def overlay=new File(System.getenv("BPT_PATTERN_HARNESS"))
+    def copiedResources=new File(System.getenv("BPT_PATTERN_RESOURCE"))
+    def originalSource=new File(System.getenv("BPT_PATTERN_TEST_JAVA"))
+    def report=new File(System.getenv("BPT_PATTERN_XML"))
+    def observer=new File(System.getenv("BPT_PATTERN_RECEIPT"))
+    if(p.file("src").exists() || !p.sourceSets.main.allSource.files.isEmpty() ||
+            !product.isFile() || product.toPath().startsWith(p.projectDir.toPath()) ||
+            !(digest ==~ /[0-9a-f]{64}/) || report.exists() || observer.exists())
+        throw new GradleException("PATTERN-GATE jar-scaffold")
+    p.sourceSets.gametest.java.setSrcDirs([originalSource,new File(overlay,"java")])
+    p.sourceSets.gametest.resources.setSrcDirs([copiedResources])
+    p.dependencies.add("gametestRuntimeOnly",p.files(product))
+    p.loom.runs.named("gameTest"){
+        runDir "pattern-server"
+        vmArgs "-Xmx2g","-XX:ActiveProcessorCount=4","-Djava.awt.headless=true"
+        systemProperties.put("fabric-api.gametest.filter","bedrock_port_gametest:*")
+        systemProperties.put("fabric-api.gametest.report-file",report.absolutePath)
+        systemProperties.put("bpt.pattern.jar",product.absolutePath)
+        systemProperties.put("bpt.pattern.sha",digest)
+        systemProperties.put("bpt.pattern.receipt",observer.absolutePath)
+    }
+    def guard={task->
+        if(task.classpath.files.count {it.getCanonicalFile()==product}!=1)
+            throw new GradleException("PATTERN-GATE jar-classpath")
+    }
+    p.tasks.named("runGameTest"){task->
+        task.doFirst{guard(task)}
+        if(System.getenv("BPT_PATTERN_WARM")=="true") task.onlyIf{
+            guard(task)
+            task.jvmArgumentProviders.each {it.asArguments()}
+            task.argumentProviders.each {it.asArguments()}
+            logger.lifecycle("PATTERN-GATE warmup-only")
+            return false
+        }
+    }
+}
