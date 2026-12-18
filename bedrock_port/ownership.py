@@ -16,7 +16,7 @@ from . import half_piece
 from .block_rules import PILLAR_HORIZONTAL_MODELS
 from .consume_fragment import CONSUMPTION_JAVA
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
-from .mob_fragment import MOB_ASSETS, MOB_JAVA
+from .mob_fragment import MOB_ASSETS, MOB_JAVA, mob_layout, mob_paths, paired_mob_digest
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
 from .structure_gametest import PLACEMENT_ARENA, PLACEMENT_SOURCE, PLACEMENT_TEST, structure_id
@@ -37,7 +37,11 @@ _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
                     f"{GAMETEST_ROOT}/java", f"{GAMETEST_ROOT}/resources")
 _MOB_PROJECT_PATHS = frozenset(f"{GENERATED}/{path}" for path in MOB_JAVA) | frozenset(
     f"{GENERATED}/resources/{path}" for path in MOB_ASSETS)
-
+_GENERATED_PREFIX = f"{GENERATED}/"
+_MAIN_MOD_PATH = f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"
+_MOD_MANIFEST_PATH = f"{GENERATED}/resources/fabric.mod.json"
+_REGISTERED_ENTITY = re.compile(
+    rb'^        var id = Identifier\.fromNamespaceAndPath\("([a-z0-9_.-]+)", "([a-z0-9_.-]+)"\);$', re.M)
 # Keep these reserved paths in sync with generator.py and gametest.py.
 _FIXED_OUTPUTS = {
     "build.gradle",
@@ -89,8 +93,12 @@ def worldgen_id(identifier):
     raise InputError(message)
 
 
+def _pair_digest(path):
+    return paired_mob_digest(path.removeprefix(_GENERATED_PREFIX)) if path.startswith(_GENERATED_PREFIX) else None
+
+
 def _managed(path):
-    if path in _FIXED_OUTPUTS:
+    if path in _FIXED_OUTPUTS or _pair_digest(path):
         return True
     for pattern in _ENTRY_OUTPUTS:
         match = pattern.fullmatch(path)
@@ -169,6 +177,50 @@ def _validate_paths(paths, changing=()):
                 raise InputError(f"conflicting generated path: {path!r}")
 
 
+def _verify_registered_pair(paths, contents):
+    """Bind a pair's allowlisted paths to real, linked registry and loader declarations."""
+    grouped = {}
+    for path in paths:
+        if digest := _pair_digest(path):
+            grouped.setdefault(digest, set()).add(path.removeprefix(_GENERATED_PREFIX))
+    if not grouped:
+        return
+    reason = "invalid generated mob pair ownership"
+    if len(grouped) != 2 or set(paths) & _MOB_PROJECT_PATHS:
+        raise InputError(reason)
+    mounts = {}
+    for digest, relative_paths in grouped.items():
+        registrars = [path for path in relative_paths if path.endswith("/PreviewMod.java")]
+        if len(registrars) != 1:
+            raise InputError(reason)
+        registrar_bytes = contents(_GENERATED_PREFIX + registrars[0])
+        matches = _REGISTERED_ENTITY.findall(registrar_bytes or b"")
+        if len(matches) != 1:
+            raise InputError(reason)
+        names = tuple(part.decode("ascii") for part in matches[0])
+        original_id = ":".join(names)
+        if not _identifier(original_id) or names[0] == "minecraft":
+            raise InputError(reason)
+        package, namespace = mob_layout(original_id, paired=True)
+        required, allowed = mob_paths(original_id, paired=True)
+        if (not package.endswith(f".e{digest}") or not required <= relative_paths <= allowed
+                or registrar_bytes.count(b"Registry.register(BuiltInRegistries.ENTITY_TYPE, id,") != 1
+                or not registrar_bytes.startswith(f"package {package};\n".encode())
+                or registrar_bytes.splitlines().count(f'    static final String MOD = "{namespace}";'.encode()) != 1
+                or original_id.casefold() in mounts):
+            raise InputError(reason)
+        mounts[original_id.casefold()] = package
+    packages = [mounts[key] for key in sorted(mounts)]
+    initializer = contents(_MAIN_MOD_PATH) or b""
+    manifest = read_json(contents(_MOD_MANIFEST_PATH) or b"{}")
+    if ([line for line in initializer.splitlines() if b"PreviewMod" in line] !=
+            [f"        new {package}.PreviewMod().onInitialize();".encode() for package in packages]
+            or not isinstance(manifest, dict) or manifest.get("id") != "bedrock_port_generated"
+            or manifest.get("entrypoints") != {"main": ["bedrockport.generated.GeneratedMod"],
+                                                "client": [f"{package}.PreviewClient" for package in packages]}):
+        raise InputError(reason)
+
+
 def _read_ledger(root):
     if not _check(root, _LEDGER):
         return {}
@@ -181,6 +233,16 @@ def _read_ledger(root):
                                                  for digest in files.values()):
             raise InputError("invalid generated fingerprints")
         _validate_paths(files)
+
+        def registered_bytes(path):
+            if path not in files or not _check(root, path):
+                return None
+            data = (root / path).read_bytes()
+            if _digest(data) != files[path]:
+                raise InputError(f"changed generated registration file: {path!r}")
+            return data
+
+        _verify_registered_pair(files, registered_bytes)
         return files
     except InputError as exc:
         raise InputError("invalid generated ownership manifest") from exc
@@ -260,6 +322,7 @@ def write_project(source, output, files):
     # A file with a nested registry ID may become a parent directory or vice versa.
     # Validate each generation separately and allow only exact-name shape changes.
     _validate_paths(hashes)
+    _verify_registered_pair(hashes, files.get)
     expand = {parent for path in hashes for parent in _parents(path)
               if parent in old and any(pattern.fullmatch(parent) for pattern in _NESTED_FILE_OUTPUTS)}
     collapse = {parent for path in old for parent in _parents(path)
@@ -274,7 +337,8 @@ def write_project(source, output, files):
     for runtime, path in RUNTIME_HELPERS.values():
         if path in files:
             _check_manual_collision(root, _MANUAL[0], runtime.java_path, "helper")
-    for path in sorted(_MOB_PROJECT_PATHS & (old.keys() | hashes.keys())):
+    for path in sorted(path for path in old.keys() | hashes.keys()
+                       if path in _MOB_PROJECT_PATHS or _pair_digest(path)):
         _check_manual_collision(root, "", path, "mob path", allow_exact=path)
         if path in hashes:
             # Include case aliases at every ancestor, including the manual source-set roots.
