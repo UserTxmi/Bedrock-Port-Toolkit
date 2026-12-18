@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Allow an explicitly bound entity-age loop on the supported ordinary mob
+  profile: one bone and two numeric linear position keyframes over one
+  second. The [Java client check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50268530986)
+  verified first-loop poses and rollover alongside a static control.
+  No controllers, conditional animation, or locomotion animation are ported.
+- Allow the strictly bound Night Vision and Speed pair in ordinary
+  `convert` for one item in a single-pack input. [Java 26.3](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50268425855)
+  verified both authored orders in separate JARs. Callback export and
+  multi-pack composition of pairs remain unsupported, the source script is
+  not ported, and the eight-fixture score is unchanged.
+- Preserve fixed integer light emission on supported stateless opaque cubes.
+  [Eleven Java checks](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50264522132)
+  verified block light and its removal, survival placement, loot, and recipes.
+  The default is still unlit, and the eight-fixture score is unchanged.
 - Allow one direct and one literal import-chain food profile to share a
   generated Fabric project when their bindings are independent. An ineligible
   pair emits neither food. [Six Java checks in one JAR](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50262827146)

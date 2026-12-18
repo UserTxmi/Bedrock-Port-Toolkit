@@ -144,8 +144,9 @@ class ConvertSingleMobTests(unittest.TestCase):
             "authored_spawn": ("spawn rules are not converted", self.add_spawn_rule),
             "duplicate_client": ("expected one exact client entity", lambda root: shutil.copyfile(
                 root / CLIENT, root / "rp/entity/alias.json")),
-            "active_animation": ("active client animation", lambda root: apply_json(root / CLIENT, lambda d:
-                d["minecraft:client_entity"]["description"].update(scripts={"animate": ["slide"]}))),
+            "conditional_animation": ("unsupported client animation trigger", lambda root: apply_json(root / CLIENT, lambda d:
+                d["minecraft:client_entity"]["description"].update(
+                    scripts={"animate": [{"slide": "query.is_moving"}]}))),
             "wrong_companion": ("unresolved pack dependency", lambda root: apply_json(root / PACK, lambda d:
                 d["dependencies"][0].update(version=[9, 9, 9]))),
         }

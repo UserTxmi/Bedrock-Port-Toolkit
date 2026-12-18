@@ -95,6 +95,18 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   ([#20](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/20)). Matching
   IDs alone do not qualify. Distinct targets, cross-pack pairs, placement
   restrictions, and stateful or custom shapes still require manual work.
+- Ordinary `convert` also accepts a fixed integer `minecraft:light_emission`
+  from 0 to 15 on the supported simple, stateless opaque full cubes. The
+  field requires a recognized block format version of at least `1.19.40`.
+  Dynamic or conditional lighting, unknown formats, and this field in
+  behavior packs containing scripts are not supported by this mapping.
+  Omission still gives the same unlit block; supported same-ID placement
+  items, loot and recipes continue to convert. The
+  [Java 26.3 run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50264522132)
+  passed 11 cases. Source/adjacent block light measured 7/6 and 15/14, and
+  0/0 for the dark control and after removal. It also checked a survival
+  `BlockItem` placement, a drop of three chips, and three recipes. This
+  checks Java behavior, not Bedrock parity.
 - In development after v0.8.1, `convert` preserves literal
   `minecraft:glint: true` on supported simple items using a `1.x.y` definition
   format of at least `1.20.30`. It uses Java's glint override without adding an
@@ -126,6 +138,18 @@ The following are **partial** conversions, not claims about the whole add-on:
   acquisition are not established by this check. More complex inputs still
   need analysis or the separate `generate-mechanic` workflow.
 
+  Ordinary conversion also supports the ordered Night Vision and Speed pair
+  on one directly bound item in a single behavior pack, with no other packs.
+  Both effects must be literal calls on the same eater, under the exact
+  validity and player-type guard. Imported pairs and multi-pack composition
+  of a pair are not supported. If either call is unproven, the item is not
+  emitted. The JavaScript remains `unsupported`.
+  The [Java 26.3 run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50268425855)
+  used a separate JAR to test each order on `mechanic_probe:star_cracker`.
+  Night Vision (137 ticks, amplifier 1) and Speed (149 ticks, amplifier 2)
+  both applied, in source order, only on completion. Cancelling, eating an
+  apple, and standing nearby granted neither effect.
+
   The [Moon Biscuit Java run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50259161725)
   kept `callback_probe:moon_biscuit`. Only the eater got Speed after completing
   the 31-tick use. Cancelling, eating an apple, and standing nearby did not
@@ -138,19 +162,30 @@ The following are **partial** conversions, not claims about the whole add-on:
   profile from separate behavior packs. The item and custom component IDs
   must be distinct, and each binding must apply only one local effect to
   its own eater. If either binding or their independence cannot be proved,
-  neither food emits. Inputs with zero or one script-bearing behavior pack
-  keep the existing behavior; this is not general multi-pack script support.
+  neither food emits. The single-effect paths are unchanged; this is not
+  general multi-pack script support.
   In the [composite Java 26.3 run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50262827146),
   one Fabric JAR passed six checks: both foods kept their own effects, the
   cancellation and ordinary-food controls passed, and Hinge registered and
   spawned. All four source JavaScript files remained `unsupported`.
-- **Entity:** one eligible behavior entity with a uniquely linked static
-  model and texture, no competing ID and no active animation. The [ordinary
-  Hinge check](tests/convert_mob_probe.md) exercised `behavior_probe:hinge`:
-  [five Java server checks and three client draws](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50251150950)
+- **Entity:** one eligible, summonable behavior entity with a uniquely
+  linked model and texture and no competing ID. Without an active animation
+  trigger, the pose is static. The [ordinary Hinge check](tests/convert_mob_probe.md)
+  exercised `behavior_probe:hinge`: [five Java server checks and three client draws](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50251150950)
   verified the bounded behavior and static pose; the packaged texture matched
-  the input. This is not animated rendering, natural spawning or loot.
-  `generate-mob` remains a separate workflow for its supported bindings.
+  the input. Ordinary conversion does not add natural spawning or loot.
+
+  An explicit, unconditional `scripts.animate` alias can select one
+  entity-age loop: one bone, two numeric linear position keyframes from
+  zero offset at 0 seconds to a nonzero offset at 1 second. Ordinary conversion
+  does not select a clip from a declaration alone or translate controllers,
+  conditions, or locomotion animation. In the
+  [Java 26.3 age-loop check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50268530986),
+  two fresh clients drew the original-ID Hinge from the generated mods. The
+  animated case played `animation.hinge_probe.age` over 20 ticks, with three
+  first-loop samples and one after rollover; the static control had no active
+  clip. The separate `generate-mob` command also accepts an explicit
+  `--clip` selection for its supported walk-retimed loops.
 - **Block:** an explicitly dry [non-merging half piece](tests/half_piece_assets/README.md)
   with exact lower/upper boxes and qualifying geometry/material. The
   [Java test](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50246393170)
@@ -166,9 +201,9 @@ this checkout. On the [same eight original fixtures](tools/score_conversion_corp
 ordinary conversion reported output for **28 of 38 detected entries**, up
 from 25. The new emissions are the Star Cracker and Moon Biscuit items and
 the Hinge entity, all partial. This counts reported output, not the fraction of
-an arbitrary add-on that will work. The composite check is a separate runtime
-test, not a ninth corpus fixture. These runtime checks use Java 26.3 with
-Fabric, not native Bedrock.
+an arbitrary add-on that will work. The composite food and cube-light checks
+are separate runtime tests and do not add entries to this score. These
+runtime checks use Java 26.3 with Fabric, not native Bedrock.
 
 ## Inventory, plan, and compare an existing project
 
@@ -387,8 +422,10 @@ The Minecraft Java 26.3 Fabric subset is a direct custom component on plain
 food under stable `@minecraft/server` 2.x. After a server player finishes
 eating, a supported `onConsume` branch applies one literal effect. The bounded
 [player-guarded Night Vision and Speed pair](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50253578807)
-is supported only by `generate-mechanic`, not `convert` or `export-callback`.
-The startup matcher accepts an inline callback
+is also available in this separate project workflow. Ordinary `convert` can
+emit the [strict direct pair](#what-ordinary-conversion-can-now-do) in the
+regular project; `export-callback` does not support the pair. The startup
+matcher accepts an inline callback
 or a supported local named startup function and traces simple `const` aliases
 for the component ID and registry receiver. The registration module can be
 reached through transitive static same-pack side-effect imports. Conditional,
@@ -485,8 +522,8 @@ evidence out of the repository and hosted CI.
 ## Export models and animations or generate an entity preview
 
 These opt-in commands export assets or build a preview. Ordinary conversion
-can emit a [strict static mob](#what-ordinary-conversion-can-now-do), not a
-general model or animation port. Use a fresh directory for each command:
+can emit a [strict mob with a static pose or bounded age loop](#what-ordinary-conversion-can-now-do),
+not a general model or animation port. Use a fresh directory for each command:
 
 ```sh
 python -B -m bedrock_port export-models INPUT MODEL_OUTPUT --id geometry.example
@@ -567,7 +604,8 @@ remain unverified.
 Version 0.6.0 adds two opt-in commands. In v0.5.2, `generate-entity` produced
 only a render-only preview; a supported entity can now run native Java AI.
 `generate-entity` is still a visual preview. Ordinary `convert` can emit the
-[strict static subset](#what-ordinary-conversion-can-now-do) in a regular project.
+[strict static or age-loop subset](#what-ordinary-conversion-can-now-do)
+in a regular project.
 Use fresh output directories outside the input:
 
 ```sh

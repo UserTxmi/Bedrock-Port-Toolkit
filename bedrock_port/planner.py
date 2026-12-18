@@ -26,7 +26,7 @@ _TYPES = {"items": ("item",), "blocks": ("block",),
           "recipes": ("recipe_shaped", "recipe_shapeless", "recipe_furnace")}
 _COMPATIBILITY = ("automatic", "manual", "unsupported")
 _SIMPLE_ITEM_COMPONENTS = {"minecraft:icon", "minecraft:max_stack_size"}
-_ITEM_FORMAT = re.compile(r"1\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})")
+_COMPONENT_FORMAT = re.compile(r"1\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})")
 
 
 @dataclass(frozen=True)
@@ -427,7 +427,7 @@ def _forced_item_glint(components, format_version):
         return False
     if components.keys() - (_SIMPLE_ITEM_COMPONENTS | {"minecraft:glint"}):
         return False
-    version = _ITEM_FORMAT.fullmatch(format_version)
+    version = _COMPONENT_FORMAT.fullmatch(format_version)
     return version is not None and tuple(map(int, version.groups())) >= (20, 30)
 
 
@@ -495,7 +495,20 @@ def _entity(definition, packs, resources, *, same_id_placer=False):
         textures = {key: raw for key, (_, raw) in resolved.items()}
         path, texture = resolved[block_plan.texture_keys[0]]
     else:
-        _fields(components, {"minecraft:geometry", "minecraft:material_instances", "minecraft:loot"}, "components")
+        light_component = "minecraft:light_emission"
+        _fields(components, {"minecraft:geometry", "minecraft:material_instances", "minecraft:loot",
+                             light_component}, "components")
+        if light_component in components:
+            version = _COMPONENT_FORMAT.fullmatch(definition.document["format_version"])
+            _require(version and tuple(map(int, version.groups())) >= (19, 40),
+                     "minecraft:light_emission requires block format_version 1.19.40 or newer")
+            light = components[light_component]
+            _require(type(light) is int and 0 <= light <= 15,
+                     "minecraft:light_emission must be an integer from 0 to 15")
+            _require(not any(path.startswith("scripts/") for path in definition.pack.files),
+                     "constant cube light is not supported in a pack with scripts")
+            if light:
+                data["light_emission"] = light
         geometry = components.get("minecraft:geometry")
         if isinstance(geometry, dict):
             geometry = _fields(geometry, {"identifier"}, "geometry fields").get("identifier")
