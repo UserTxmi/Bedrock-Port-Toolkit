@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "bedrockport.ordinarydualprobe.mixin",
+  "mixins": [
+    "EffectAttemptObserver",
+    "PlayerObservation"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
