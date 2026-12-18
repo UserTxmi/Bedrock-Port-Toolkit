@@ -18,7 +18,7 @@ def _statement(effect, ticks, amplifier, particles):
     return f"player.addEffect(new MobEffectInstance(MobEffects.{effect}, {ticks}, {amplifier}, false, {visible}, {visible}));"
 
 
-def source(package, namespace, name, food, tag, effect, ticks, amplifier, particles, second=None):
+def _registration(namespace, name, food, tag, effect, ticks, amplifier, particles, second=None):
     # IDs and tags are validated as bounded ASCII before rendering. JSON string
     # quoting then produces a Java-compatible literal without Unicode escapes.
     guard = "" if tag is None else f" && player.entityTags().contains({json.dumps(tag)})"
@@ -27,6 +27,27 @@ def source(package, namespace, name, food, tag, effect, ticks, amplifier, partic
     if second is not None:
         effects.append(_statement(*second))
     statements = "\n                    ".join(effects)
+    return f'''\
+        var key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath({json.dumps(namespace)}, {json.dumps(name)}));
+        var properties = new Item.Properties().setId(key).stacksTo({food['stack_size']})
+            .food(new FoodProperties.Builder().nutrition({food['nutrition']})
+                    .saturationModifier({_float(food['saturation_modifier'])}){always}.build(),
+                Consumable.builder().animation(ItemUseAnimation.EAT).consumeSeconds({_float(food['duration'])}).build())
+            .component(DataComponents.USE_EFFECTS, new UseEffects(false, true, {_float(food['movement_modifier'])}));
+        Registry.register(BuiltInRegistries.ITEM, key, new Item(properties) {{
+            @Override
+            public ItemStack finishUsingItem(ItemStack stack, Level level, LivingEntity eater) {{
+                ItemStack remaining = super.finishUsingItem(stack, level, eater);
+                if (eater instanceof ServerPlayer player && player.isAlive() && !player.isRemoved(){guard}) {{
+                    {statements}
+                }}
+                return remaining;
+            }}
+        }});
+'''
+
+
+def _module(package, initializer, helpers=""):
     return f'''\
 package {package};
 
@@ -50,24 +71,25 @@ import net.minecraft.world.item.component.UseEffects;
 import net.minecraft.world.level.Level;
 
 public final class MechanicMod implements ModInitializer {{
-    @Override
-    public void onInitialize() {{
-        var key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath({json.dumps(namespace)}, {json.dumps(name)}));
-        var properties = new Item.Properties().setId(key).stacksTo({food['stack_size']})
-            .food(new FoodProperties.Builder().nutrition({food['nutrition']})
-                    .saturationModifier({_float(food['saturation_modifier'])}){always}.build(),
-                Consumable.builder().animation(ItemUseAnimation.EAT).consumeSeconds({_float(food['duration'])}).build())
-            .component(DataComponents.USE_EFFECTS, new UseEffects(false, true, {_float(food['movement_modifier'])}));
-        Registry.register(BuiltInRegistries.ITEM, key, new Item(properties) {{
-            @Override
-            public ItemStack finishUsingItem(ItemStack stack, Level level, LivingEntity eater) {{
-                ItemStack remaining = super.finishUsingItem(stack, level, eater);
-                if (eater instanceof ServerPlayer player && player.isAlive() && !player.isRemoved(){guard}) {{
-                    {statements}
-                }}
-                return remaining;
-            }}
-        }});
-    }}
-}}
+{initializer}{helpers}}}
 '''
+
+
+def source(package, namespace, name, food, tag, effect, ticks, amplifier, particles, second=None):
+    initializer = "    @Override\n    public void onInitialize() {\n"
+    return _module(package, initializer + _registration(
+        namespace, name, food, tag, effect, ticks, amplifier, particles, second) + "    }\n")
+
+
+def pair_source(package, bindings):
+    """Generate one initializer with two isolated registrations in stable ID order."""
+    first, second = bindings
+    initializer = """    @Override
+    public void onInitialize() {
+        registerFirst();
+        registerSecond();
+    }
+"""
+    helpers = "\n    private static void registerFirst() {\n" + _registration(*first) + "    }\n"
+    helpers += "\n    private static void registerSecond() {\n" + _registration(*second) + "    }\n"
+    return _module(package, initializer, helpers)
