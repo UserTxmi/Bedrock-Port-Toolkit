@@ -7,7 +7,6 @@ from .behavior_source import plan_pack_behaviors
 from .block_rules import _STAIR_TRAITS_ONLY, plan_block
 from .eligibility import declarative_issues
 from .entity_export import _entries as visual_entries, _safe_id, _short
-from .generator import block_loot_location
 from .geometry import parse_geometry
 from .planner import _dependencies, _identifier, _png, _source, plan_packs
 from .port_relations import (
@@ -15,6 +14,7 @@ from .port_relations import (
     texture_path, world_references,
 )
 from .reader import InputError, read_addon, read_definition_json
+from .resource_locations import block_loot_location
 from .shape_evidence import stair_candidate, stair_geometry, straight_stair_tread
 from .structure_codec import StructureError, decode_mcstructure
 

@@ -11,6 +11,7 @@ from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_p
 from .ownership import GENERATED, RUNTIME_HELPERS, worldgen_id, write_project
 from .planner import _identifier
 from .reader import InputError
+from .resource_locations import block_loot_location
 from .structure_gametest import structure_id
 from .world_composition import CompositionPlan
 from .template_native import TEMPLATE_TYPE
@@ -210,13 +211,6 @@ def _attach_feature(identifier, rule):
     return (f'        BiomeModifications.addFeature(BiomeSelectors.foundInOverworld().and({selector}), '
             f'GenerationStep.Decoration.{rule.generation_step}, '
             f'ResourceKey.create(Registries.PLACED_FEATURE, Identifier.parse("{identifier}")));')
-
-
-def block_loot_location(block_id):
-    """Return the Java loot-table ID and resource-relative path for a registered block."""
-    namespace, name = block_id.split(":", 1)
-    loot_name = f"blocks/{name}"
-    return f"{namespace}:{loot_name}", f"data/{namespace}/loot_table/{loot_name}.json"
 
 
 def _project_files(entries):
