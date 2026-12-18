@@ -52,13 +52,18 @@ def _validate_native(profile):
                 reject("native melee_attack requires track_target: true for pursuit and aim")
 
 
+def resolve_payload(profile, geometry_id=None, texture_path=None, clip_id=None):
+    """Verify the native behavior and visual payload without touching an output project."""
+    behavior_source.validate_visual_selection(profile, geometry_id, texture_path, clip_id)
+    _validate_native(profile)
+    return behavior_dependencies.resolve_visuals(profile, geometry_id, texture_path, clip_id)
+
+
 def generate_mob(input_path, output_path, entity_id, geometry_id=None, texture_path=None, clip_id=None):
     """Generate one functional, summonable native mob, or reject without writing output."""
     root = entity_native._output(input_path, output_path)
     profile = behavior_source.resolve_mob(input_path, entity_id)
-    behavior_source.validate_visual_selection(profile, geometry_id, texture_path, clip_id)
-    _validate_native(profile)
-    report, model, clip, texture = behavior_dependencies.resolve_visuals(profile, geometry_id, texture_path, clip_id)
+    report, model, clip, texture = resolve_payload(profile, geometry_id, texture_path, clip_id)
 
     # Snapshot complete validated artifacts in memory, before creating the protected root.
     mod = "bpt_" + sha256(entity_id.encode()).hexdigest()[:48]

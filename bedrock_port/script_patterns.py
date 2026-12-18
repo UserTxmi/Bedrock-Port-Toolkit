@@ -24,6 +24,10 @@ class ValidGuard(TypedDict):
     op: Literal['source_valid']
 
 
+class PlayerGuard(TypedDict):
+    op: Literal['source_is_player']
+
+
 class TagGuard(TypedDict):
     op: Literal['source_has_tag']
     tag: str
@@ -37,6 +41,15 @@ class EffectAction(TypedDict):
     show_particles: bool | None
 
 
+class EffectPair(TypedDict):
+    op: Literal['source_add_status_effect_pair']
+    actions: list[EffectAction]
+
+
+# Pair only these distinct effects for the initial bounded, standalone prototype.
+_PAIR_IDS = frozenset(('minecraft:night_vision', 'minecraft:speed'))
+
+
 class Dependency(TypedDict):
     kind: Literal['registration', 'item_binding', 'effect', 'tag']
     id: str
@@ -46,8 +59,8 @@ class Dependency(TypedDict):
 @dataclass
 class _ConsumePattern:
     component_id: str
-    guards: list[ValidGuard | TagGuard]
-    action: EffectAction
+    guards: list[ValidGuard | TagGuard | PlayerGuard]
+    action: EffectAction | EffectPair
     dependencies: list[Dependency]
     spans: dict[str, Span]
     trigger: Literal['item_finished_consuming'] = 'item_finished_consuming'
@@ -165,6 +178,7 @@ def _consume(m: _Matcher, component: str) -> _ConsumePattern:
     early_return = m.accept('!')
     m.exact(source, '?.', 'isValid')
     tag = None
+    player_only = False
     if early_return:
         _guard_return(m)
         if m.accept('if'):
@@ -173,23 +187,44 @@ def _consume(m: _Matcher, component: str) -> _ConsumePattern:
             _guard_return(m)
     else:
         if m.accept('&&'):
-            tag = _tag(m, source)
+            if [t.text for t in m.tokens[m.index:m.index + 3]] == [source, '.', 'typeId']:
+                m.exact(source, '.', 'typeId', '===')
+                if m.string() != 'minecraft:player':
+                    m.fail('Expected the canonical player type.')
+                player_only = True
+            else:
+                tag = _tag(m, source)
         m.exact(')', '{')
-    action, action_span = _effect(m, source)
+    first_index = m.index
+    first, first_span = _effect(m, source)
+    action: EffectAction | EffectPair = first
+    spans = {'action': first_span}
+    effects = [first]
+    if player_only:
+        # Require exactly two separate, unconditional statements on the guarded receiver.
+        second, second_span = _effect(m, source)
+        if {first['effect'], second['effect']} != _PAIR_IDS:
+            m.fail('This ordered pair of effect identities is not supported.', 'unsupported-effect-pair')
+        effects.append(second)
+        action = {'op': 'source_add_status_effect_pair', 'actions': effects}
+        spans = {'action': m.span(first_index), 'action_1': first_span, 'action_2': second_span}
     if not early_return:
         m.exact('}')
     m.exact('}')
     handler_span = m.span(handler)
-    guards: list[ValidGuard | TagGuard] = [{'op': 'source_valid'}]
+    guards: list[ValidGuard | TagGuard | PlayerGuard] = [{'op': 'source_valid'}]
+    if player_only:
+        guards.append({'op': 'source_is_player'})
     dependencies: list[Dependency] = [
         {'kind': 'registration', 'id': component, 'status': 'proven'},
         {'kind': 'item_binding', 'id': component, 'status': 'unresolved'},
-        {'kind': 'effect', 'id': action['effect'], 'status': 'proven'},
     ]
+    for effect in effects:
+        dependencies.append({'kind': 'effect', 'id': effect['effect'], 'status': 'proven'})
     if tag is not None:
         guards.append({'op': 'source_has_tag', 'tag': tag})
         dependencies.append({'kind': 'tag', 'id': tag, 'status': 'unresolved'})
-    return _ConsumePattern(component, guards, action, dependencies, {'handler': handler_span, 'action': action_span})
+    return _ConsumePattern(component, guards, action, dependencies, {'handler': handler_span, **spans})
 
 
 def recognize_script(path: str, raw: str | bytes) -> dict:

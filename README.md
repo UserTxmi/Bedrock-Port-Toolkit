@@ -37,8 +37,8 @@ are retained and must also match. The inventory reports a version vector
 when possible and otherwise reports the full SemVer string. This is manifest
 reading for inventory and planning, not a Bedrock manifest validator or a
 conversion of custom pack settings. `inspect` and `convert` report script
-modules and Script API dependencies; they do not translate them. Use the
-opt-in commands below for script analysis and supported mechanics.
+modules and Script API dependencies. The normal converter recognizes the
+strict consumption case below; it does not translate JavaScript generally.
 
 `inspect` and `convert` share a fixed limit of 65,536 entries per input,
 including directories and members of nested `.mcpack` archives. Size limits
@@ -113,6 +113,42 @@ crafting and regular furnace smelting; and simple block loot with item drops.
 - Block loot supports fixed or ranged pool rolls, weighted item entries, and
   a fixed `set_count`. Loot outside this subset, including conditions and nested
   tables, is `unsupported`; recreate it manually.
+
+## What ordinary conversion can now do
+
+Use `python -m bedrock_port convert INPUT OUTPUT` to write one Fabric project.
+The following are **partial** conversions, not claims about the whole add-on:
+
+- **Food:** one unambiguous item, a single script and a single fully resolved
+  consumption binding in an isolated behavior pack. [Star Cracker on Java](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50247288823)
+  kept `mechanic_probe:star_cracker`: finishing the food applied Night Vision;
+  releasing early did not. The script itself is not ported. Item art and
+  acquisition are not established by this check. More complex inputs still
+  need analysis or the separate `generate-mechanic` workflow.
+- **Entity:** one eligible behavior entity with a uniquely linked static
+  model and texture, no competing ID and no active animation. The [ordinary
+  Hinge check](tests/convert_mob_probe.md) exercised `behavior_probe:hinge`:
+  [five Java server checks and three client draws](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50251150950)
+  verified the bounded behavior and static pose; the packaged texture matched
+  the input. This is not animated rendering, natural spawning or loot.
+  `generate-mob` remains a separate workflow for its supported bindings.
+- **Block:** an explicitly dry [non-merging half piece](tests/half_piece_assets/README.md)
+  with exact lower/upper boxes and qualifying geometry/material. The
+  [Java test](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50246393170)
+  checked placement, collision and a second piece without merging; it did not
+  verify water behavior. Other slabs and near misses are not inferred.
+
+If a generated helper or mob asset would collide with a hand-written file at
+its protected path, conversion stops before writing rather than replacing it.
+Resolve the conflict or choose a fresh output directory.
+
+**How much changed?** Run `python -B -m tools.score_conversion_corpus` from
+this checkout. On the [same eight original fixtures](tools/score_conversion_corpus.md),
+ordinary conversion reported output for **27 of 38 detected entries**, up
+from 25. Only the Star Cracker item and Hinge entity added entries; both are
+partial. This counts reported output, not gameplay tests or the fraction of
+an arbitrary add-on that will work. The runtime checks above use Java 26.3
+with Fabric, not native Bedrock.
 
 ## Inventory, plan, and compare an existing project
 
@@ -426,8 +462,9 @@ evidence out of the repository and hosted CI.
 
 ## Export models and animations or generate an entity preview
 
-Version 0.5.0 adds opt-in commands; `convert` does not automatically convert
-entities, models, or animations. Use a fresh output directory for each command:
+These opt-in commands export assets or build a preview. Ordinary conversion
+can emit a [strict static mob](#what-ordinary-conversion-can-now-do), not a
+general model or animation port. Use a fresh directory for each command:
 
 ```sh
 python -B -m bedrock_port export-models INPUT MODEL_OUTPUT --id geometry.example
@@ -507,7 +544,8 @@ remain unverified.
 
 Version 0.6.0 adds two opt-in commands. In v0.5.2, `generate-entity` produced
 only a render-only preview; a supported entity can now run native Java AI.
-Neither `convert` nor `generate-entity` enables this conversion automatically.
+`generate-entity` is still a visual preview. Ordinary `convert` can emit the
+[strict static subset](#what-ordinary-conversion-can-now-do) in a regular project.
 Use fresh output directories outside the input:
 
 ```sh
@@ -562,7 +600,10 @@ knockback resistance, collision-box dimensions, gravity and ground collision,
 and supported pushability settings. It uses basic terrestrial movement and
 native ground pathfinding, with bounded goals for random strolling, exact
 vanilla cow or player targeting, tracked melee, and following players holding
-wheat. Holding wheat is a passive response (temptation), not feeding, item
+a supported item. In addition to wheat, the temptation goal accepts exact
+lists drawn from wheat, beetroot, melon, pumpkin and torchflower seeds and
+pitcher pods, not arbitrary items or tags. The [Java server check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50245617195)
+tested the six seed items and two controls. Following is not feeding, item
 consumption, or a right-click interaction. In v0.7.4, behavior formats
 `1.21.40` and `1.21.70` pass the same component, event, dependency and
 binding gates as earlier formats. Supported new goals are:

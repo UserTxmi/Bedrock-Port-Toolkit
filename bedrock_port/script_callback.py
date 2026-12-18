@@ -119,7 +119,7 @@ def export_callback(input_path, output_path, item, component, source=None):
     _, extra, saturation_unknown = _food(document, item_path, component)
     path, site, imports = _select_body(pack, component, source)
     pattern = asdict(site.pattern)
-    tag, _, ticks, amplifier, particles = _opcode(pattern)
+    tag, _, ticks, amplifier, particles = _opcode(pattern, allow_pair=False)
     unresolved = [{"code": "registration-and-reachability",
                    "detail": "Verify pack loading, registration uniqueness and dispatch separately; a local definition is not runtime evidence."}]
     if tag is not None:

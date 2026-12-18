@@ -10,6 +10,7 @@ from . import eligibility, half_piece
 from .block_rules import BlockPlan, plan_block
 from .custom_biomes import CustomBiomePlan
 from .equipment import EquipmentPlan, plan_equipment
+from .mob_fragment import MobFragment, plan_single_mob
 from .reader import InputError, Pack, read_addon, read_definition_json, read_json, safe_path
 from .recipe_loot import convert_block_loot, convert_recipe, recipe_unlock, valid_definition_version
 from .structure_plan import conflicting_structures, plan_structure, structure_data, structure_identifier
@@ -50,6 +51,7 @@ class Entry:
     world_rule: FeatureRulePlan | None = None
     custom_biome: CustomBiomePlan | None = None
     placer_stack_size: int | None = None  # Present on both entries of a validated pair.
+    mob: MobFragment | None = field(default=None, repr=False)
 
     @property
     def compatibility(self) -> str:
@@ -785,7 +787,9 @@ def plan_packs(packs: tuple[Pack, ...], *, rotation: int = 0) -> Plan:
     by_id = defaultdict(list)
     for index, definition in enumerate(definitions):
         if (definition.id is not None and definition.pack.kind == "data"
-                and not definition.is_structure and not definition.is_world):
+                and definition.kind != "entity" and not definition.is_structure and not definition.is_world):
+            # The dedicated mob fragment checks cross-family conflicts without
+            # letting an unsupported mob invalidate an unrelated block/item.
             by_id[definition.kind.startswith("recipe_"), definition.id].append(index)
     visible = {uuid: [pack for pack in packs if pack.uuid in allowed] for uuid, allowed in closures.items()}
     resources = _Resources()
@@ -808,4 +812,4 @@ def plan_packs(packs: tuple[Pack, ...], *, rotation: int = 0) -> Plan:
     if blockers:
         from .consume_fragment import plan_consumption
         plan = plan_consumption(plan)
-    return plan
+    return plan_single_mob(plan)

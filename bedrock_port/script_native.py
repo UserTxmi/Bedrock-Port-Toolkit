@@ -8,6 +8,7 @@ from .generator import _BUILD, _SETTINGS, _json
 from .ownership import GENERATED, PREVIEW_MARKER
 from .planner import _identifier
 from .reader import InputError, read_addon, read_definition_json, safe_path
+from .script_patterns import _PAIR_IDS
 from .script_report import analyze_script_packs
 
 
@@ -80,23 +81,41 @@ def _food(document, path, component):
     }, extra, saturation_unknown
 
 
-def _opcode(pattern):
+def _opcode(pattern, *, allow_pair=False):
     guards = pattern["guards"]
     tag = guards[1].get("tag") if len(guards) == 2 else None
     valid = guards == [{"op": "source_valid"}]
     tagged = isinstance(tag, str) and _TAG.fullmatch(tag) and guards == [
         {"op": "source_valid"}, {"op": "source_has_tag", "tag": tag},
     ]
+    action = pattern["action"]
+    if not isinstance(action, dict):
+        raise InputError("mechanic has unsupported action")
+    if pattern["trigger"] == "item_finished_consuming" and action.get("op") == "source_add_status_effect_pair":
+        if not allow_pair:
+            raise InputError("the ordered player effect pair is standalone-only; this route cannot emit it")
+        actions = action.get("actions")
+        if (set(action) != {"op", "actions"} or guards != [{"op": "source_valid"}, {"op": "source_is_player"}]
+                or not isinstance(actions, list) or len(actions) != 2
+                or not all(isinstance(entry, dict) and isinstance(entry.get("effect"), str) for entry in actions)
+                or {entry["effect"] for entry in actions} != _PAIR_IDS):
+            raise InputError("unsupported player effect pair operands or guards")
+        return (None, *_operands(actions[0]), _operands(actions[1]))
     if pattern["trigger"] != "item_finished_consuming" or not (valid or tagged):
         raise InputError("mechanic has unsupported trigger or guards")
-    action = pattern["action"]
-    effect = script_java.EFFECTS.get(action["effect"])
+    return (tag, *_operands(action))
+
+
+def _operands(action):
+    if not isinstance(action, dict) or set(action) != {"op", "effect", "duration_ticks", "amplifier", "show_particles"}:
+        raise InputError("mechanic has unsupported status effect operands")
+    effect = script_java.EFFECTS.get(action["effect"]) if isinstance(action["effect"], str) else None
     ticks, amplifier, particles = action["duration_ticks"], action["amplifier"], action["show_particles"]
     if (action["op"] != "source_add_status_effect" or effect is None or type(ticks) is not int
             or not 1 <= ticks <= 20_000_000 or type(amplifier) is not int or not 0 <= amplifier <= 255
             or (particles is not None and type(particles) is not bool)):
         raise InputError("mechanic has unsupported status effect operands")
-    return tag, effect, ticks, amplifier, particles is not False
+    return effect, ticks, amplifier, particles is not False
 
 
 def _project_files(report, mod, java):
@@ -126,7 +145,7 @@ def _project_files(report, mod, java):
     }
 
 
-def resolve_mechanic(packs, report, item, component, *, partial=False):
+def resolve_mechanic(packs, report, item, component, *, partial=False, allow_pair=False):
     """Validate a binding against this snapshot. Never emits files or enables partial by default."""
     for label, identifier in (("item", item), ("component", component)):
         if not _identifier(identifier) or identifier.startswith("minecraft:"):
@@ -151,7 +170,7 @@ def resolve_mechanic(packs, report, item, component, *, partial=False):
     pack, = (pack for pack in packs if pack.uuid == record["uuid"])
     item_path, script_path = definition["path"], pattern["path"]
     food, extra, saturation_unknown = _food(read_definition_json(pack, item_path), item_path, component)
-    opcode = _opcode(pattern)
+    opcode = _opcode(pattern, allow_pair=allow_pair)
     pending = list(selected["pending"])
     if saturation_unknown:
         pending.append("unproven-source-saturation")
@@ -194,7 +213,7 @@ def generate_mechanic(input_path, output_path, item, component, partial=False):
     """Generate a complete supported mechanic or an explicitly isolated branch."""
     root = entity_native._output(input_path, output_path)
     packs = read_addon(input_path)
-    output, opcode = resolve_mechanic(packs, analyze_script_packs(packs), item, component, partial=partial)
+    output, opcode = resolve_mechanic(packs, analyze_script_packs(packs), item, component, partial=partial, allow_pair=True)
     mod = output["mod_id"]
     namespace, name = output["generated_item"].split(":")
     java = script_java.source(f"bedrockport.{mod}", namespace, name, output["food"], *opcode)

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add two partial paths to ordinary `convert`: one strictly bound food
+  consumption effect and one uniquely linked static, summonable entity.
+  [Star Cracker](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50247288823)
+  and [Hinge](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50251150950)
+  keep their original IDs in Java. This raises reported emissions from 25 to
+  27 on the same 38 fixture entries, not a general script or entity conversion.
+- Add exact vanilla seed temptation lists and a narrowly matched dry
+  non-merging half block. See the [scope and Java evidence](README.md#what-ordinary-conversion-can-now-do)
+  and [native goal limits](README.md#native-behavior-limits); no Bedrock parity
+  or water behavior is claimed.
 - Convert literal `minecraft:glint: true` on the supported simple-item subset
   using Java's glint override without adding an enchantment. Check the visible
   effect and its controls in the [Pixel Kiln Java client](tests/item_glint_assets/README.md).

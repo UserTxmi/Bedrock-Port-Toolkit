@@ -13,11 +13,20 @@ def _float(value):
     return f"{float(value)!r}f"
 
 
-def source(package, namespace, name, food, tag, effect, ticks, amplifier, particles):
+def _statement(effect, ticks, amplifier, particles):
+    visible = str(particles).lower()
+    return f"player.addEffect(new MobEffectInstance(MobEffects.{effect}, {ticks}, {amplifier}, false, {visible}, {visible}));"
+
+
+def source(package, namespace, name, food, tag, effect, ticks, amplifier, particles, second=None):
     # IDs and tags are validated as bounded ASCII before rendering. JSON string
     # quoting then produces a Java-compatible literal without Unicode escapes.
     guard = "" if tag is None else f" && player.entityTags().contains({json.dumps(tag)})"
     always = ".alwaysEdible()" if food["always_edible"] else ""
+    effects = [_statement(effect, ticks, amplifier, particles)]
+    if second is not None:
+        effects.append(_statement(*second))
+    statements = "\n                    ".join(effects)
     return f'''\
 package {package};
 
@@ -54,7 +63,7 @@ public final class MechanicMod implements ModInitializer {{
             public ItemStack finishUsingItem(ItemStack stack, Level level, LivingEntity eater) {{
                 ItemStack remaining = super.finishUsingItem(stack, level, eater);
                 if (eater instanceof ServerPlayer player && player.isAlive() && !player.isRemoved(){guard}) {{
-                    player.addEffect(new MobEffectInstance(MobEffects.{effect}, {ticks}, {amplifier}, false, {str(particles).lower()}, {str(particles).lower()}));
+                    {statements}
                 }}
                 return remaining;
             }}
