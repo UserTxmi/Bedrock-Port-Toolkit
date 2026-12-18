@@ -139,9 +139,14 @@ def _visuals(geometry_id, texture_path, clip_id, resource_packs):
              "client_validation": "not_run", "whole_addon": "not_converted"}, model, clip, texture)
 
 
+def model_assets(model, clip, texture, mod):
+    """Return the paired renderer assets relative to the main resource source set."""
+    return {f"assets/{mod}/textures/entity/preview.png": texture,
+            f"assets/{mod}/entity/preview.json": _json({"model": model, "clip": clip})}
+
+
 def _project_files(model, clip, texture, mod, package, sources, title):
     resources = f"{GENERATED}/resources"
-    assets = f"{resources}/assets/{mod}"
     return {
         PREVIEW_MARKER: b"Bedrock Port Toolkit entity preview\n",
         # The shared build runs server GameTests as part of `build`; this project has none.
@@ -154,8 +159,7 @@ def _project_files(model, clip, texture, mod, package, sources, title):
             "entrypoints": {"main": [f"{package}.PreviewMod"], "client": [f"{package}.PreviewClient"]},
             "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1", "fabric-api": "*"},
         }),
-        f"{assets}/textures/entity/preview.png": texture,
-        f"{assets}/entity/preview.json": _json({"model": model, "clip": clip}),
+        **{f"{resources}/{path}": raw for path, raw in model_assets(model, clip, texture, mod).items()},
         **{f"{GENERATED}/java/{package.replace('.', '/')}/{name}": java.encode()
            for name, java in sources.items()},
     }

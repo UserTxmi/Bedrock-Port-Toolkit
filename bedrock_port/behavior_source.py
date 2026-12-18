@@ -87,14 +87,18 @@ def _manifest_blockers(pack, context):
     return blockers
 
 
+def supports_mob_version(document):
+    version = document.get("format_version") if isinstance(document, dict) else None
+    return isinstance(version, str) and version in _ENTITY_FORMATS
+
+
 def _document_blockers(document, entity):
     if not isinstance(entity.get("components", {}), dict):
         raise InputError("components must be an object")
     blockers = []
     if unknown := sorted(document.keys() - {"format_version", _ENTITY}):
         blockers.append("unsupported entity document fields: " + ", ".join(unknown))
-    version = document.get("format_version")
-    if not isinstance(version, str) or version not in _ENTITY_FORMATS:
+    if not supports_mob_version(document):
         raise InputError("unsupported behavior entity format_version")
     if unknown := sorted(entity.keys() - {"description", "components", "component_groups", "events"}):
         blockers.append("unsupported entity fields: " + ", ".join(unknown))
@@ -282,7 +286,12 @@ def _resolve_binding(resource_pack, identifier):
 def resolve_mob(input_path, entity_id):
     """Resolve one runnable candidate and the linked pack; raise InputError on uncertainty."""
     validate_entity_id(entity_id, "--entity")
-    packs = read_addon(input_path)
+    return resolve_mob_from_packs(read_addon(input_path), entity_id)
+
+
+def resolve_mob_from_packs(packs, entity_id):
+    """Resolve the same strict candidate from a validated, already-loaded pack snapshot."""
+    validate_entity_id(entity_id, "--entity")
     records = list(_candidates(packs))
     matches = []
     for pack, row, doc, entity, error in records:

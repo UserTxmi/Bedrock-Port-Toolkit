@@ -15,6 +15,7 @@ from . import half_piece
 from .block_rules import PILLAR_HORIZONTAL_MODELS
 from .consume_fragment import CONSUMPTION_JAVA
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
+from .mob_fragment import MOB_ASSETS, MOB_JAVA
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
 from .structure_gametest import PLACEMENT_ARENA, PLACEMENT_SOURCE, PLACEMENT_TEST, structure_id
@@ -33,6 +34,8 @@ PREVIEW_MARKER = ".bedrock-port-entity-preview"
 _MANUAL = ("src/main/java", "src/main/resources")
 _GENERATED_ROOTS = (f"{GENERATED}/java", f"{GENERATED}/resources",
                     f"{GAMETEST_ROOT}/java", f"{GAMETEST_ROOT}/resources")
+_MOB_PROJECT_PATHS = frozenset(f"{GENERATED}/{path}" for path in MOB_JAVA) | frozenset(
+    f"{GENERATED}/resources/{path}" for path in MOB_ASSETS)
 
 # Keep these reserved paths in sync with generator.py and gametest.py.
 _FIXED_OUTPUTS = {
@@ -44,6 +47,7 @@ _FIXED_OUTPUTS = {
     *(path for _, path in RUNTIME_HELPERS.values()),
     f"{GENERATED}/java/{half_piece.SOURCE}",
     f"{GENERATED}/resources/fabric.mod.json",
+    *_MOB_PROJECT_PATHS,
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/{PLACEMENT_SOURCE}",
@@ -55,7 +59,7 @@ _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|advancement/recipes|loot_table/blocks)/([^/]+)\.json",
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
     r"(?:item|item_equipment|block|block_pillar|block_half_piece|block_slab|block_stairs|block_wall|"
-    r"recipe_shaped|recipe_shapeless|recipe_furnace)/([^/]+)/([^/]+)\.json",
+    r"recipe_shaped|recipe_shapeless|recipe_furnace|entity)/([^/]+)/([^/]+)\.json",
 )))
 _STRUCTURE_NBT_OUTPUT = re.compile(rf"{GENERATED}/resources/data/([^/]+)/structure/(.+)\.nbt")
 _STRUCTURE_OUTPUTS = (
@@ -209,7 +213,7 @@ def _replace(path, data):
             scratch.unlink(missing_ok=True)
 
 
-def _check_manual_collision(root, directory, relative, kind):
+def _check_manual_collision(root, directory, relative, kind, *, allow_exact=None):
     """Check corresponding source-set paths using actual names on every host."""
     parts = relative.split("/")
 
@@ -222,6 +226,8 @@ def _check_manual_collision(root, directory, relative, kind):
                 continue
             path = child.relative_to(root).as_posix()
             if index == len(parts) - 1:
+                if path == allow_exact:
+                    continue
                 raise InputError(f"conflicting generated {kind}: {path!r}")
             visit(path, index + 1)
 
@@ -265,6 +271,12 @@ def write_project(source, output, files):
     for runtime, path in RUNTIME_HELPERS.values():
         if path in files:
             _check_manual_collision(root, _MANUAL[0], runtime.java_path, "helper")
+    for path in sorted(_MOB_PROJECT_PATHS & (old.keys() | hashes.keys())):
+        _check_manual_collision(root, "", path, "mob path", allow_exact=path)
+        if path in hashes:
+            # Include case aliases at every ancestor, including the manual source-set roots.
+            relative = path.removeprefix(f"{GENERATED}/")
+            _check_manual_collision(root, "", f"src/main/{relative}", "mob path")
     resource_prefix = f"{GENERATED}/resources/"
     for path in hashes:
         if path.startswith(resource_prefix):

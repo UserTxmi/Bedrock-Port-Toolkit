@@ -14,6 +14,17 @@ GAMETEST_MOD_ID = "bedrock_port_gametest"
 _ENTRYPOINT = "bedrockport.gametest.GeneratedGameTests"
 RECIPE_TYPES = {"recipe_shapeless": "minecraft:crafting_shapeless", "recipe_furnace": "minecraft:smelting"}
 _JAVA_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
+_MOB_SMOKE = """\
+    private static void checkSummonableMob(GameTestHelper test, String id) {
+        var type = BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.parse(id))
+            .orElseThrow(() -> test.assertionException("Missing generated entity " + id));
+        var entity = test.spawn(type, 0, 1, 0);
+        test.assertTrue(entity.getType() == type && entity instanceof net.minecraft.world.entity.PathfinderMob,
+            "Expected the generated pathfinding mob " + id);
+        test.succeed();
+    }
+
+"""
 
 
 def generated_id(identifier):
@@ -344,6 +355,8 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
                 slot = "null" if equipment.slot is None else f"EquipmentSlot.{equipment.slot}"
                 call = (f'checkEquipment(test, "{entry.id}", {equipment.stack_size}, '
                         f'{equipment.durability or 0}, {damage}, {slot})')
+        elif kind == "entity":
+            call = f'checkSummonableMob(test, "{entry.id}")'
         elif kind == "block":
             block_plan = getattr(entry, "block_plan", None)
             loot = getattr(entry, "loot_json", None)
@@ -401,6 +414,7 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
     files[f"{GAMETEST_ROOT}/java/{java_path}.java"] = (
         _JAVA % ("\n".join(registrations), GAMETEST_MOD_ID,
                  (_GLINT_CHECK if has_glint else "") +
+                 (_MOB_SMOKE if any(entry.kind == "entity" for entry in planned) else "") +
                  (half_piece.GAME_TEST if any(getattr(e, "block_plan", None) and e.block_plan.family == "half_piece"
                      for e in planned) else ""), _GLINT_RECIPE_CHECK if has_glint else "")).encode()
     return files

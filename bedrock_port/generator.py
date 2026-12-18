@@ -10,6 +10,7 @@ from .custom_biomes import CustomBiomePlan, CustomBiomeRulePlan
 from .equipment import render_equipment_item_model, render_equipment_registration
 from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
                        gametest_files, generated_id, recipe_payload)
+from .mob_fragment import MOB_CLIENT, MOB_INITIALIZE, fragment_files
 from .ownership import GENERATED, RUNTIME_HELPERS, worldgen_id, write_project
 from .planner import _identifier
 from .reader import InputError
@@ -222,6 +223,7 @@ def _project_files(entries):
     block_registrations = []
     feature_attachments = []
     worldgen_registrations = []
+    mob_registration = []
     blocks = {}
     template_paths = {}
     languages = {}
@@ -236,12 +238,24 @@ def _project_files(entries):
     def resource(path, value):
         asset(path, _json(value))
 
-    resource("fabric.mod.json", {"schemaVersion": 1, "id": "bedrock_port_generated",
+    manifest = {"schemaVersion": 1, "id": "bedrock_port_generated",
         "version": "1.0.0", "name": "Bedrock Port Generated", "environment": "*",
         "entrypoints": {"main": ["bedrockport.generated.GeneratedMod"]},
-        "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1"}})
+        "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.20.1"}}
     for entry in sorted(entries, key=lambda entry: (entry.kind, entry.id)):
         kind = entry.kind
+        if kind == "entity":
+            if mob_registration:
+                raise InputError("ordinary conversion supports only one native mob")
+            for path, raw in fragment_files(entry.mob, entry.id).items():
+                project_path = f"{GENERATED}/{path}"
+                if project_path in files:
+                    raise InputError(f"conflicting generated mob path: {project_path!r}")
+                files[project_path] = raw
+            mob_registration.append(MOB_INITIALIZE)
+            manifest["entrypoints"]["client"] = [MOB_CLIENT]
+            manifest["depends"]["fabric-api"] = "*"
+            continue
         if kind == "structure":
             namespace, name = structure_id(entry.id)
             if not isinstance(entry.structure_nbt, bytes) or not entry.structure_nbt:
@@ -415,12 +429,14 @@ def _project_files(entries):
         resource("data/minecraft/tags/block/walls.json", {"replace": False, "values": sorted(walls)})
     for (namespace, locale), translations in languages.items():
         resource(f"assets/{namespace}/lang/{locale}.json", translations)
+    resource("fabric.mod.json", manifest)
     imports = "import net.minecraft.core.component.DataComponents;\n" if has_glint else ""
     if feature_attachments:
         imports += _WORLDGEN_IMPORTS
     files[f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java"] = (
         _MAIN % (imports,
-                 "\n".join(worldgen_registrations + block_registrations + item_registrations + feature_attachments),
+                 "\n".join(worldgen_registrations + block_registrations + item_registrations
+                           + mob_registration + feature_attachments),
                  _GLINT_REGISTRATION if has_glint else "")).encode()
     return files
 
