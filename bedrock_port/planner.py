@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
 import struct
+import unicodedata
 import zlib
 
 from . import eligibility, faced_cube, half_piece
@@ -26,6 +27,9 @@ _TYPES = {"items": ("item",), "blocks": ("block",),
           "recipes": ("recipe_shaped", "recipe_shapeless", "recipe_furnace")}
 _COMPATIBILITY = ("automatic", "manual", "unsupported")
 _SIMPLE_ITEM_COMPONENTS = {"minecraft:icon", "minecraft:max_stack_size"}
+_ITEM_DISPLAY_NAME = "minecraft:display_name"
+_AUTHORED_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+)+")
+_LOCAL_KEY = re.compile(r"[a-z0-9_][a-z0-9_.:-]*")
 _COMPONENT_FORMAT = re.compile(r"1\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})")
 
 
@@ -329,6 +333,7 @@ class _Resources:
         self.parsed = {}
         self.half_model_paths = {}
         self.half_texture_checks = {}
+        self.explicit_locale_entries = {}
 
     def half_model_path(self, pack):
         if pack.uuid not in self.half_model_paths:
@@ -382,6 +387,76 @@ class _Resources:
             _require(not any(row.get("atlas_tile") == key for row in flipbooks), f"animated texture: {key}")
         self.read(pack, path, lambda raw: _png(raw, path))
         return path, pack.files[path]
+
+    def _explicit_locale(self, pack, path):
+        key = pack.uuid, path
+        if key not in self.explicit_locale_entries:
+            # Share validation with conventional names. Index the untrimmed
+            # selected values separately so explicit names cannot lose style.
+            self.read(pack, path, _language)
+            entries = defaultdict(list)
+            for line in pack.files[path].decode("utf-8-sig").splitlines():
+                if line.strip() and not line.lstrip().startswith("#"):
+                    label, _, text = line.partition("=")
+                    entries[label.strip().casefold()].append((label, text))
+            self.explicit_locale_entries[key] = entries
+        return self.explicit_locale_entries[key]
+
+    def explicit_item_names(self, packs, id_, component, format_version):
+        """Resolve a plain item's explicit name without guessing locale fallback."""
+        version = _COMPONENT_FORMAT.fullmatch(format_version)
+        _require(version is not None and tuple(map(int, version.groups())) >= (20, 0),
+                 "requires item format_version 1.20.0 or newer")
+        shape = "expected an object with one nonempty string value"
+        _require(isinstance(component, dict) and component.keys() == {"value"}, shape)
+        value = component["value"]
+        _require(isinstance(value, str) and 1 <= len(value) <= 128, shape)
+        canonical = {f"item.{id_}", f"item.{id_}.name"}
+        # Conventional names and explicit labels are not merged; do not invent
+        # which source wins. One companion catalog owns the explicit mapping.
+        candidates = []
+        for pack in packs:
+            paths = {p for p in pack.files if p.lower().startswith("texts/") and p.lower().endswith(".lang")}
+            manifests = {p for p in pack.files if p.lower() == "texts/languages.json"}
+            _require(not manifests or manifests == {"texts/languages.json"}, "case alias for languages.json")
+            if manifests or paths:
+                candidates.append((pack, paths))
+        _require(len(candidates) <= 1, "multiple resource locale catalogs are ambiguous")
+        locales = {}
+        if candidates:
+            (pack, paths), = candidates
+            expected = {"texts/en_US.lang"}
+            if "texts/languages.json" in pack.files:
+                declared = self.read(pack, "texts/languages.json", read_json)
+                message = "languages.json must declare unique locales including en_US"
+                _require(isinstance(declared, list) and all(
+                    isinstance(loc, str) and _LOCALE.fullmatch(loc) for loc in declared), message)
+                _require("en_US" in declared and len(set(declared)) == len(declared), message)
+                expected = {f"texts/{loc}.lang" for loc in declared}
+            _require(paths == expected, "locale files must match the catalog exactly")
+            related = {key.casefold() for key in canonical | {value}}
+            for path in sorted(paths):
+                table = self._explicit_locale(pack, path)
+                near = [row for key in related for row in table.get(key, ())]
+                _require(all(key.strip() == value for key, _ in near),
+                         "conflicts with a conventional name or key alias")
+                _require(all(key == value for key, _ in near), "whitespace alias for locale key")
+                _require(len(near) <= 1, "duplicate display name locale key")
+                locales[Path(path).stem] = near[0][1] if near else None
+        if _AUTHORED_LABEL.fullmatch(value) and all(text is None for text in locales.values()):
+            # English vanilla catalog at Mojang/bedrock-samples v1.26.60.5 has
+            # no whitespace-bearing keys. Still refuse this shape as a literal
+            # if the exact string exists as a key in a linked add-on catalog.
+            return {"en_US": value}
+        namespace = id_.partition(":")[0]
+        owned = value in canonical or value.startswith((namespace + ".", namespace + ":"))
+        _require(owned and _LOCAL_KEY.fullmatch(value), "expected a plain multiword label or an owned locale key")
+        _require(bool(locales) and all(text is not None for text in locales.values()),
+                 "locale key is missing in a declared locale")
+        _require(all(1 <= len(text) <= 128 and text == text.strip()
+                     and all(c == " " or unicodedata.category(c)[0] in "LMN" for c in text)
+                     for text in locales.values()), "expected unformatted nonempty locale text")
+        return locales
 
     def names(self, packs, kind, id_):
         keys = (f"item.{id_}", f"item.{id_}.name") if kind == "item" else (f"tile.{id_}.name",)
@@ -442,7 +517,7 @@ def _entity(definition, packs, resources, *, same_id_placer=False, pack_closure=
     extra_menu = menu.keys() - {"category"}
     data = {"menu_category": menu.get("category"), **{f"menu_{key}": menu[key] for key in sorted(extra_menu)}}
     limitations = []
-    equipment = block_plan = textures = None
+    equipment = block_plan = textures = names = None
     if kind == "item":
         _require(isinstance(components, dict), "components must be an object")
         if same_id_placer:
@@ -457,7 +532,13 @@ def _entity(definition, packs, resources, *, same_id_placer=False, pack_closure=
             if _forced_item_glint(components, definition.document["format_version"]):
                 data["glint"] = True
             else:
-                _fields(components, _SIMPLE_ITEM_COMPONENTS, "components")
+                _fields(components, _SIMPLE_ITEM_COMPONENTS | {_ITEM_DISPLAY_NAME}, "components")
+                if _ITEM_DISPLAY_NAME in components:
+                    try:
+                        names = resources.explicit_item_names(packs, definition.id, components[_ITEM_DISPLAY_NAME],
+                                                              definition.document["format_version"])
+                    except InputError as exc:
+                        return definition.entry(reason=f"{_ITEM_DISPLAY_NAME}: {exc}", manual=True)
         icon = components.get("minecraft:icon")
         if isinstance(icon, dict):
             icon = _fields(icon, {"textures"}, "icon fields")
@@ -526,7 +607,7 @@ def _entity(definition, packs, resources, *, same_id_placer=False, pack_closure=
         texture_key = _string(material.get("texture"), "expected one block texture")
     if block_plan is None:
         path, texture = resources.texture(packs, kind, texture_key)
-    data.update(texture=path, names=resources.names(packs, kind, definition.id))
+    data.update(texture=path, names=resources.names(packs, kind, definition.id) if names is None else names)
     return definition.entry(data=data, texture_bytes=texture, equipment=equipment, block_plan=block_plan,
                             textures=textures, manual=bool(limitations or extra_menu), limitations=tuple(limitations))
 

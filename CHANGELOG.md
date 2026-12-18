@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Preserve supported explicit display names on plain items: multiword ASCII
+  labels or keys owned by the item or namespace and resolved in every
+  declared locale. Local checks confirmed the original item and recipe
+  IDs and generated locale entries; the new name was not tested in-game.
+  Script restrictions and the fixed eight-fixture score are unchanged.
 - Partially convert six explicit opaque face textures on a supported
   stateless full cube, limited to static solid-color 16×16 PNGs.
   The [Java 26.3 check](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50318484692)

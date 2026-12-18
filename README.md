@@ -130,6 +130,21 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   qualify for this mapping. The [Pixel Kiln client check](tests/item_glint_assets/README.md)
   verifies that the effect is visible in Minecraft Java; it does not establish
   Bedrock rendering parity.
+- For supported plain items with a recognized `1.x.y` format of at least
+  `1.20.0`, `convert` accepts `minecraft:display_name` as an object with a
+  single string `value`. Use a plain multiword ASCII label such as
+  `Slate Token`, or an exact locale key owned by the item or its namespace.
+  A key must resolve to unformatted text exactly once in every declared
+  locale, including `en_US`, in one visible resource catalog. Conflicting
+  conventional names, ambiguous or missing translations, formatting, and
+  unsupported item components stay manual. Existing JavaScript restrictions
+  are unchanged.
+
+  [Local conversion checks](tests/test_item_display_name.py) verified the
+  original item and recipe IDs, recipe result count, and generated Java
+  locale mappings. The literal fixture generated the same files as its
+  conventional `.lang` control. The Python suite passed 779 tests each on
+  Python 3.11 and 3.12; the new name was not tested in a running game.
 - Shapeless crafting copies a nonempty Unicode `group` verbatim to Java.
   Java assigns the same recipe display group ID to recipes with the same
   nonempty label, even across recipe namespaces; choose distinct labels if
