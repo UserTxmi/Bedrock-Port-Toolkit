@@ -10,7 +10,7 @@ from bedrock_port.script_native import _opcode, generate_mechanic
 from bedrock_port.script_patterns import recognize_script
 from tests.mechanic_probe import build
 from tests import test_convert_consumption as standard
-from tests.test_convert_consumption import CLASS, COMPONENT, ITEM
+from tests.test_convert_consumption import COMPONENT, ITEM
 
 
 _A = 'eater.addEffect("minecraft:night_vision", 137, { amplifier: 1 });'
@@ -35,7 +35,7 @@ class PairTests(unittest.TestCase):
     def source(self, calls, guard=_GATE):
         return self.original.replace('eater?.isValid', guard).replace(_A, '\n'.join(calls))
 
-    def test_both_orders_standalone_only_and_operand_provenance(self):
+    def test_both_orders_standalone_and_operand_provenance(self):
         for n, calls in enumerate(((_A, _B), (_B, _A))):
             with self.subTest(order=n):
                 document = self.source(calls)
@@ -61,13 +61,9 @@ class PairTests(unittest.TestCase):
                 self.assertEqual(positions, sorted(positions))
                 self.assertEqual(code.count('player.addEffect('), 2)
                 cb = self.root / f'callback-{n}'
-                with self.assertRaisesRegex(InputError, 'standalone-only'):
+                with self.assertRaisesRegex(InputError, 'cannot emit the ordered player effect pair'):
                     export_callback(self.addon, cb, ITEM, COMPONENT)
                 self.assertFalse(cb.exists())
-                ordinary = self.root / f'ordinary-{n}'
-                result = self.invoke('convert', self.addon, ordinary)
-                self.assertEqual(result['emitted'], [])
-                self.assertFalse((ordinary / CLASS).exists())
 
     def test_partial_or_ambiguous_body_is_not_a_proof(self):
         invalid = {

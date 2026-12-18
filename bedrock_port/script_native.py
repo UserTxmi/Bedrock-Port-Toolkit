@@ -93,7 +93,7 @@ def _opcode(pattern, *, allow_pair=False):
         raise InputError("mechanic has unsupported action")
     if pattern["trigger"] == "item_finished_consuming" and action.get("op") == "source_add_status_effect_pair":
         if not allow_pair:
-            raise InputError("the ordered player effect pair is standalone-only; this route cannot emit it")
+            raise InputError("this route cannot emit the ordered player effect pair")
         actions = action.get("actions")
         if (set(action) != {"op", "actions"} or guards != [{"op": "source_valid"}, {"op": "source_is_player"}]
                 or not isinstance(actions, list) or len(actions) != 2

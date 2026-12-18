@@ -109,7 +109,11 @@ def _candidate(plan, pack):
             or old.source != _source(pack, selector["path"]) or old.reason is None):
         return None
     try:
-        result, opcode = resolve_mechanic((pack,), report, item, component)
+        # The ordered two-effect opcode is proven only for one direct entry in
+        # the entire add-on. Never promote it from an import chain or alongside
+        # another pack, even one without a script module.
+        result, opcode = resolve_mechanic((pack,), report, item, component,
+                                         allow_pair=not linked and len(plan.packs) == 1)
     except InputError:
         return None
     food = result["food"]
