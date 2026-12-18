@@ -95,6 +95,18 @@ crafting and regular furnace smelting; and simple block loot with item drops.
   ([#20](https://github.com/UserTxmi/Bedrock-Port-Toolkit/issues/20)). Matching
   IDs alone do not qualify. Distinct targets, cross-pack pairs, placement
   restrictions, and stateful or custom shapes still require manual work.
+- Ordinary `convert` also accepts a fixed integer `minecraft:light_emission`
+  from 0 to 15 on the supported simple, stateless opaque full cubes. The
+  field requires a recognized block format version of at least `1.19.40`.
+  Dynamic or conditional lighting, unknown formats, and this field in
+  behavior packs containing scripts are not supported by this mapping.
+  Omission still gives the same unlit block; supported same-ID placement
+  items, loot and recipes continue to convert. The
+  [Java 26.3 run](https://github.com/UserTxmi/Bedrock-Port-Toolkit/actions/runs/50264522132)
+  passed 11 cases. Source/adjacent block light measured 7/6 and 15/14, and
+  0/0 for the dark control and after removal. It also checked a survival
+  `BlockItem` placement, a drop of three chips, and three recipes. This
+  checks Java behavior, not Bedrock parity.
 - In development after v0.8.1, `convert` preserves literal
   `minecraft:glint: true` on supported simple items using a `1.x.y` definition
   format of at least `1.20.30`. It uses Java's glint override without adding an
@@ -166,9 +178,9 @@ this checkout. On the [same eight original fixtures](tools/score_conversion_corp
 ordinary conversion reported output for **28 of 38 detected entries**, up
 from 25. The new emissions are the Star Cracker and Moon Biscuit items and
 the Hinge entity, all partial. This counts reported output, not the fraction of
-an arbitrary add-on that will work. The composite check is a separate runtime
-test, not a ninth corpus fixture. These runtime checks use Java 26.3 with
-Fabric, not native Bedrock.
+an arbitrary add-on that will work. The composite food and cube-light checks
+are separate runtime tests and do not add entries to this score. These
+runtime checks use Java 26.3 with Fabric, not native Bedrock.
 
 ## Inventory, plan, and compare an existing project
 

@@ -362,6 +362,12 @@ def _project_files(entries):
             base = None
             registration = f'        registerBlock("{namespace}", "{name}"'
             if block_plan is None:
+                light = data.get("light_emission", 0)
+                if type(light) is not int or not 0 <= light <= 15:
+                    raise InputError(f"invalid cube light emission: {entry.id}")
+                if light:
+                    registration += (", blockKey -> new Block(BlockBehaviour.Properties.of()"
+                                     f".setId(blockKey).lightLevel(state -> {light}))")
                 if placer_stack_size is not None:
                     registration += f", {placer_stack_size}"
                 resource(f"{assets}/blockstates/{name}.json", {"variants": {"": {"model": model}}})
