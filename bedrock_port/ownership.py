@@ -11,7 +11,9 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
+from . import half_piece
 from .block_rules import PILLAR_HORIZONTAL_MODELS
+from .consume_fragment import CONSUMPTION_JAVA
 from .gametest import GAMETEST_MOD_ID, GAMETEST_ROOT
 from .planner import _identifier
 from .reader import InputError, _linked, read_json, safe_path
@@ -38,7 +40,9 @@ _FIXED_OUTPUTS = {
     "settings.gradle",
     f"{GENERATED}/resources/data/minecraft/tags/block/walls.json",
     f"{GENERATED}/java/bedrockport/generated/GeneratedMod.java",
+    f"{GENERATED}/{CONSUMPTION_JAVA}",
     *(path for _, path in RUNTIME_HELPERS.values()),
+    f"{GENERATED}/java/{half_piece.SOURCE}",
     f"{GENERATED}/resources/fabric.mod.json",
     f"{GAMETEST_ROOT}/java/bedrockport/gametest/GeneratedGameTests.java",
     f"{GAMETEST_ROOT}/resources/fabric.mod.json",
@@ -50,7 +54,7 @@ _ENTRY_OUTPUTS = tuple(map(re.compile, (
     rf"{GENERATED}/resources/assets/([^/]+)/textures/(?:item|block|block/pillar_end)/([^/]+)\.png",
     rf"{GENERATED}/resources/data/([^/]+)/(?:recipe|advancement/recipes|loot_table/blocks)/([^/]+)\.json",
     rf"{GAMETEST_ROOT}/resources/data/{GAMETEST_MOD_ID}/test_instance/"
-    r"(?:item|item_equipment|block|block_pillar|block_slab|block_stairs|block_wall|"
+    r"(?:item|item_equipment|block|block_pillar|block_half_piece|block_slab|block_stairs|block_wall|"
     r"recipe_shaped|recipe_shapeless|recipe_furnace)/([^/]+)/([^/]+)\.json",
 )))
 _STRUCTURE_NBT_OUTPUT = re.compile(rf"{GENERATED}/resources/data/([^/]+)/structure/(.+)\.nbt")
@@ -254,6 +258,10 @@ def write_project(source, output, files):
     _validate_paths(old.keys() | hashes.keys(), expand | collapse)
     for directory in (*_MANUAL, *_GENERATED_ROOTS):
         _check(root, directory, directory=True)
+    if f"{GENERATED}/{CONSUMPTION_JAVA}" in files:
+        _check_manual_collision(root, _MANUAL[0], CONSUMPTION_JAVA.removeprefix("java/"), "helper")
+    if f"{GENERATED}/java/{half_piece.SOURCE}" in files:
+        _check_manual_collision(root, _MANUAL[0], half_piece.SOURCE, "helper")
     for runtime, path in RUNTIME_HELPERS.values():
         if path in files:
             _check_manual_collision(root, _MANUAL[0], runtime.java_path, "helper")

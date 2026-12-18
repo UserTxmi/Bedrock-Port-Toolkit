@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 
 from .biome_native import biome_resources, custom_rule_resources
+from . import half_piece
 from .block_rules import render_registration, render_resources
+from .consume_fragment import CONSUMPTION_JAVA, ConsumptionEntry
 from .custom_biomes import CustomBiomePlan, CustomBiomeRulePlan
 from .equipment import render_equipment_item_model, render_equipment_registration
 from .gametest import (GAMETEST_MOD_ID, GAMETEST_ROOT, RECIPE_TYPES, equipment_payload,
@@ -308,6 +310,17 @@ def _project_files(entries):
 
         assets = f"assets/{namespace}"
         model = f"{namespace}:{kind}/{name}"
+        if isinstance(entry, ConsumptionEntry):
+            java_path = f"{GENERATED}/{CONSUMPTION_JAVA}"
+            if java_path in files:
+                raise InputError("only one proven consumption registration is supported")
+            files[java_path] = entry.java
+            item_registrations.append("        new bedrockport.generated.consumption.MechanicMod().onInitialize();")
+            resource(f"{assets}/items/{name}.json", {"model": {"type": "minecraft:model", "model": model}})
+            resource(f"{assets}/models/item/{name}.json",
+                     {"parent": "minecraft:item/generated", "textures": {"layer0": "minecraft:item/cookie"}})
+            languages.setdefault((namespace, "en_us"), {})[f"item.{namespace}.{name}"] = name
+            continue
         block_plan = getattr(entry, "block_plan", None) if kind == "block" else None
         placer_stack_size = getattr(entry, "placer_stack_size", None)
         if placer_stack_size is not None and (type(placer_stack_size) is not int or not 1 <= placer_stack_size <= 64):
@@ -343,8 +356,10 @@ def _project_files(entries):
                     "textures": {"all": model}})
             else:
                 if (block_plan.status != "planned" or block_plan.id != entry.id
-                        or block_plan.family not in ("pillar", "slab", "stairs", "wall")):
+                        or block_plan.family not in ("pillar", "slab", "stairs", "wall", "half_piece")):
                     raise InputError(f"invalid block plan: {entry.id}")
+                if block_plan.family == "half_piece":
+                    files[f"{GENERATED}/java/{half_piece.SOURCE}"] = half_piece.JAVA
                 base = block_plan.base_block
                 if block_plan.family == "stairs" and not _identifier(base):
                     raise InputError(f"unresolved stair base: {base}")

@@ -89,6 +89,33 @@ class ScriptPatternTests(unittest.TestCase):
                 self.assertEqual(pattern['guards'], guards)
                 self.assertEqual(pattern['action']['op'], 'source_add_status_effect')
 
+    def test_early_return_guards_allow_only_the_same_single_return_in_braces(self):
+        valid = 'if (!eater?.isValid) return;'
+        tag = "if (!eater.hasTag('demo:ready')) return;"
+        baseline = self.recognize(SOURCE)['patterns'][0]
+        for braced_valid, braced_tag in ((True, False), (False, True), (True, True)):
+            source = SOURCE
+            for guard, braced in ((valid, braced_valid), (tag, braced_tag)):
+                if braced:
+                    source = source.replace(guard, guard.replace('return;', '{ return; }'))
+            with self.subTest(valid=braced_valid, tag=braced_tag):
+                match = self.recognize(source)
+                self.assertTrue(match['closed'])
+                pattern, = match['patterns']
+                self.assertEqual({k: v for k, v in pattern.items() if k != 'spans'},
+                                 {k: v for k, v in baseline.items() if k != 'spans'})
+                a = pattern['spans']['action']
+                self.assertTrue(source[a['start']:a['end']].startswith('eater.addEffect('))
+        for guard in (valid, tag):
+            for body in ('{}', '{ return 1; }', '{ inspect(); return; }',
+                         '{ return; inspect(); }', '{ if (ready) return; }',
+                         '{ return; } else {}', '{ return }'):
+                with self.subTest(guard=guard, body=body):
+                    changed = SOURCE.replace(guard, guard.replace('return;', body))
+                    match = self.recognize(changed)
+                    self.assertFalse(match['closed'])
+                    self.assertEqual(match['patterns'], [])
+
     def test_unproven_shapes_never_yield_a_candidate(self):
         cases = {
             'foreign import': SOURCE.replace('@minecraft/server', 'demo-package'),

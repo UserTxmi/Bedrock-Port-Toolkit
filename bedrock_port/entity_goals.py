@@ -22,6 +22,8 @@ _GOAL_FLAGS = {"nearest_attackable_target": {"target"}, "hurt_by_target": {"targ
                "melee_attack": {"move", "look"}, "random_stroll": {"move"}, "tempt": {"move", "look"},
                "look_at_player": {"look"}, "random_look_around": {"look"}}
 # These families have a bounded vanilla counterpart. This is not a general is_family translator.
+_TEMPT_ITEMS = frozenset(("wheat", "wheat_seeds", "beetroot_seeds", "melon_seeds",
+                          "pumpkin_seeds", "pitcher_pod", "torchflower_seeds"))
 _TARGET_TYPES = {"player": "minecraft:player", "cow": "minecraft:cow"}
 
 
@@ -113,9 +115,20 @@ def _goal(kind, value):
     elif kind == "tempt":
         if value.get("can_get_scared", False) is not False:
             raise ValueError("can_get_scared must be false")
-        if value.get("items") not in (["minecraft:wheat"], ["wheat"]):
-            raise ValueError("tempt requires one exact vanilla item: minecraft:wheat")
-        result["item"] = "minecraft:wheat"
+        items = value.get("items")
+        if not isinstance(items, list) or not 1 <= len(items) <= len(_TEMPT_ITEMS):
+            raise ValueError("tempt requires a nonempty bounded vanilla item list")
+        canonical = set()
+        for item in items:
+            key = item.removeprefix(_PREFIX) if isinstance(item, str) else None
+            if key not in _TEMPT_ITEMS or key in canonical:
+                raise ValueError("tempt requires distinct supported vanilla item identifiers")
+            canonical.add(key)
+        ids = sorted(_PREFIX + key for key in canonical)
+        if len(ids) == 1:  # Preserve the original singleton report contract.
+            result["item"] = ids[0]
+        else:
+            result["items"] = ids
     return result
 
 

@@ -206,6 +206,8 @@ def render_registration(plan: BlockPlan) -> str:
     properties = "BlockBehaviour.Properties.of().setId(blockKey)"
     if plan.light:
         properties += f".lightLevel(state -> {plan.light})"
+    if plan.family == "half_piece":
+        return f"new NonMergingHalfBlock({properties}.noOcclusion())"
     constructor = f"new net.minecraft.world.level.block.{_CLASSES[plan.family]}"
     if plan.family == "stairs":
         namespace, name = plan.base_block.split(":")
@@ -283,6 +285,9 @@ def render_resources(plan: BlockPlan, textures: Mapping[str, str]) -> dict[str, 
         horizontal_model = f"{namespace}:{PILLAR_HORIZONTAL_MODELS}/{name}"
         state = {"variants": {"axis=x": _variant(horizontal_model, x=90, y=90),
                               "axis=y": _variant(model), "axis=z": _variant(horizontal_model, x=90)}}
+    elif plan.family == "half_piece":
+        model_file("", "slab", dict.fromkeys(("top", "bottom", "side"), texture))
+        state = {"variants": {"half=bottom": _variant(model), "half=top": _variant(model, x=180)}}
     elif plan.family == "slab":
         model_textures = dict.fromkeys(("top", "bottom", "side"), texture)
         model_file("", "slab", model_textures)

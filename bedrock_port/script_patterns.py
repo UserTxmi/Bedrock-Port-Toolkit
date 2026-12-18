@@ -144,6 +144,15 @@ def _tag(m: _Matcher, source: str) -> str:
     return tag
 
 
+def _guard_return(m: _Matcher) -> None:
+    """After the condition, match exactly a bare return or its one-statement block."""
+    m.exact(')')
+    braced = m.accept('{')
+    m.exact('return', ';')
+    if braced:
+        m.exact('}')
+
+
 def _consume(m: _Matcher, component: str) -> _ConsumePattern:
     handler = m.index
     m.exact('onConsume', '(')
@@ -157,11 +166,11 @@ def _consume(m: _Matcher, component: str) -> _ConsumePattern:
     m.exact(source, '?.', 'isValid')
     tag = None
     if early_return:
-        m.exact(')', 'return', ';')
+        _guard_return(m)
         if m.accept('if'):
             m.exact('(', '!')
             tag = _tag(m, source)
-            m.exact(')', 'return', ';')
+            _guard_return(m)
     else:
         if m.accept('&&'):
             tag = _tag(m, source)

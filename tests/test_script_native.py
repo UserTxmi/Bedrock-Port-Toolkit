@@ -125,6 +125,25 @@ class NativeMechanicTests(unittest.TestCase):
             self.assertIn(text, source)
         self.assertNotIn('entityTags(', source)
 
+    def test_braced_validity_guard_generates_identical_native_item_source(self):
+        script = self.input / SCRIPT
+        original = script.read_text()
+        call = "eater.addEffect('slowness', 20 * 7, { amplifier: 0 });"
+        block = ("if (eater?.isValid && eater.hasTag('orchard_ready')) {\n"
+                 f"                {call}\n            }}")
+        self.assertIn(block, original)
+        baseline = original.replace(block, f'if (!eater?.isValid) return;\n            {call}')
+        script.write_text(baseline)
+        self.assertEqual(self.generated()['status'], 'complete')
+        java, = self.output.glob('src/generated/main/java/**/MechanicMod.java')
+        expected = java.read_bytes()
+        script.write_text(baseline.replace('return;', '{ return; }'))
+        other = self.output.with_name('braced')
+        result = self.invoke(output=other)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual(json.loads(result.stdout)['status'], 'complete')
+        self.assertEqual((other / java.relative_to(self.output)).read_bytes(), expected)
+
     def test_analysis_emission_and_provenance_reuse_the_first_read(self):
         script = self.input / SCRIPT
         script.write_text(script.read_text().replace(" && eater.hasTag('orchard_ready')", ''), encoding='utf-8')

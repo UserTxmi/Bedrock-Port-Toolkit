@@ -2,6 +2,7 @@
 import json
 import re
 
+from . import half_piece
 from .planner import Plan, _identifier
 from .reader import InputError
 from .structure_gametest import (PLACEMENT_ARENA, PLACEMENT_JAVA, PLACEMENT_SOURCE,
@@ -350,6 +351,9 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
             if block_plan is None:
                 call = (f'checkBlock(test, "{entry.id}")' if loot is None
                         else f'checkBlock(test, "{entry.id}", {drops})')
+            elif block_plan.family == "half_piece":
+                kind = "block_half_piece"
+                call = f'checkHalfPiece(test, "{entry.id}", {drops})'
             elif block_plan.family == "pillar":
                 kind = "block_pillar"
                 call = f'checkPillar(test, "{entry.id}", {block_plan.light}, {drops})'
@@ -396,5 +400,7 @@ def gametest_files(plan: Plan, *, structure_placements=None) -> dict[str, bytes]
     java_path = _ENTRYPOINT.replace(".", "/")
     files[f"{GAMETEST_ROOT}/java/{java_path}.java"] = (
         _JAVA % ("\n".join(registrations), GAMETEST_MOD_ID,
-                 _GLINT_CHECK if has_glint else "", _GLINT_RECIPE_CHECK if has_glint else "")).encode()
+                 (_GLINT_CHECK if has_glint else "") +
+                 (half_piece.GAME_TEST if any(getattr(e, "block_plan", None) and e.block_plan.family == "half_piece"
+                     for e in planned) else ""), _GLINT_RECIPE_CHECK if has_glint else "")).encode()
     return files

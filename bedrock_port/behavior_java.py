@@ -296,7 +296,10 @@ def sources(profile, mod, package, *, locomotion):
                 implementation = f"MeleeAttackGoal(this, {speed}, true)"
             elif kind == "tempt":
                 attributes["TEMPT_RANGE"] = None  # Register the native attribute default.
-                implementation = f"TemptGoal(this, {speed}, item -> item.is(Items.WHEAT), false)"
+                items = goal["items"] if "items" in goal else [goal["item"]]
+                # Only normalized, allowlisted vanilla item IDs reach source generation.
+                predicate = " || ".join(f"item.is(Items.{key.removeprefix('minecraft:').upper()})" for key in items)
+                implementation = f"TemptGoal(this, {speed}, item -> {predicate}, false)"
             else:
                 implementation = f"RandomStrollGoal(this, {speed})"
         goals.append(f"            {goal['selector']}Selector.addGoal({goal['priority']}, new {implementation});")
