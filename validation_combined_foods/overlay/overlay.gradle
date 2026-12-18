@@ -1,0 +1,31 @@
+// The generated product is built separately; this launcher contains no product source.
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    def overlay = new File(System.getenv('COMBINED_OVERLAY'))
+    def jar = new File(System.getenv('COMBINED_PRODUCT_JAR')).getCanonicalFile()
+    if (project.file('src').exists() || !project.sourceSets.main.allSource.files.isEmpty())
+        throw new GradleException("combined gate launcher must contain no product sources or resources")
+    if (!jar.isFile() || !jar.name.endsWith('.jar') || jar.toPath().startsWith(project.projectDir.toPath()))
+        throw new GradleException("combined gate must load one externally built ordinary jar")
+    project.sourceSets.gametest.java.setSrcDirs([new File(overlay, 'java')])
+    project.sourceSets.gametest.resources.setSrcDirs([new File(overlay, 'resources')])
+    // Use a normal file runtime dependency so Loom does not remap or replace the ordinary jar.
+    project.dependencies.add('gametestRuntimeOnly', project.files(jar))
+    project.loom.runs.named('gameTest') {
+        vmArgs '-Xmx2g', '-XX:ActiveProcessorCount=4', '-Djava.awt.headless=true'
+        systemProperties.put('fabric-api.gametest.filter', 'bedrock_port_gametest:*')
+        systemProperties.put('fabric-api.gametest.report-file', new File(overlay.parentFile, 'results.xml').absolutePath)
+        systemProperties.put('bedrockport.combined.jar', jar.absolutePath)
+        systemProperties.put('bedrockport.combined.evidence', new File(overlay.parentFile, 'observations').absolutePath)
+    }
+    project.tasks.named('runGameTest') { task ->
+        task.enabled = true
+        task.doFirst {
+            if (task.classpath.files.count { it.getCanonicalFile() == jar } != 1)
+                throw new GradleException("native classpath must carry the one ordinary jar")
+            if (project.sourceSets.main.output.files.any { file -> new File(file, 'fabric.mod.json').exists() ||
+                        new File(file, 'bedrockport/generated').exists() })
+                throw new GradleException("native launcher leaked ordinary main classpath directories")
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "bedrockport.combinedfoodprobe.mixin",
+  "mixins": [
+    "EffectAttemptObserver",
+    "PlayerObservation"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
