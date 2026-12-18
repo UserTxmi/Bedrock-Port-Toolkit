@@ -1,0 +1,450 @@
+name: Isolated static pair delivery regression
+on:
+  push:
+    branches: ['framework/static-pair-delivery-screen-01']
+    paths: ['.github/workflows/framework-static-pair-delivery-screen.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.repository_id == '1476173917'
+      && toJSON(github.event.repository.private) == 'false'
+      && github.ref == 'refs/heads/framework/static-pair-delivery-screen-01'
+      && github.event.before == 'feb33bc0145b7f15cf0a0b1b1a54ccab0d970abe'
+      && github.event.created == false
+      && github.event.deleted == false
+      && github.event.forced == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 'feb33bc0145b7f15cf0a0b1b1a54ccab0d970abe'
+          persist-credentials: false
+      - name: Verify isolated regression input
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 'feb33bc0145b7f15cf0a0b1b1a54ccab0d970abe'
+          test "$(git rev-parse HEAD^{tree})" = '80245eff8c1bef500ff871b5342e1db870367739'
+          test ! -e .github/workflows/framework-static-pair-delivery-screen.yml
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - run: python -B -m unittest discover
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          problem-matcher: true # Keep the Java annotations enabled by setup-java v4.
+      - name: Set a disposable Gradle user home
+        shell: bash
+        run: printf 'GRADLE_USER_HOME=%s\n' "$RUNNER_TEMP/bedrock-port-gradle" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Build and verify generated fixtures
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.fixtures "$scratch/fixtures"
+          python -B -m tests.advanced_fixture "$scratch/fixtures"
+          for fixture in 'clay-lab claylab' 'pixel-kiln.mcaddon pixelkiln' 'enamel-works enamelworks'; do
+            read -r input namespace <<< "$fixture"
+            output="$scratch/$namespace"
+            python -B -m bedrock_port convert "$scratch/fixtures/$input" "$output"
+            gradle -p "$output" build runGameTest
+            python -B -m tools.verify_build "$output" "$namespace"
+          done
+      - name: Verify Structure Lab at 0 and 90 degrees
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.structure_fixture "$scratch/fixtures"
+          for rotation in 0 90; do
+            output="$scratch/structure-$rotation"
+            overlay="$scratch/oracle-$rotation"
+            python -B -m bedrock_port convert "$scratch/fixtures/structure-lab" "$output" --rotation "$rotation"
+            python -B -m tests.structure_oracle "$output" "$overlay" "$rotation"
+            gradle -p "$output" -I "$overlay/overlay.gradle" build runGameTest
+            python -B -m tools.verify_structure_build "$output"
+          done
+      - name: Verify Position Lab block entities and predicates
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.structure_position_probe build "$scratch/position.mcaddon"
+          for rotation in 0 90; do
+            output="$scratch/position-$rotation"
+            overlay="$scratch/oracle-$rotation"
+            python -B -m bedrock_port convert "$scratch/position.mcaddon" "$output" --rotation "$rotation"
+            python -B -m tests.structure_position_probe prepare "$output" "$overlay" "$rotation"
+            gradle --offline --no-daemon --max-workers=2 --console=plain -p "$output" \
+              -I "$overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+              -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+              -Porg.gradle.java.installations.auto-detect=false build runGameTest
+            python -B -m tests.structure_position_probe check "$output"
+          done
+      - name: Verify red dye crafting with an independent oracle
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.red_dye_probe build "$scratch/red-dye.mcpack"
+          python -B -m bedrock_port convert "$scratch/red-dye.mcpack" "$scratch/candidate"
+          python -B -m tests.red_dye_probe prepare "$scratch/candidate" "$scratch/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.red_dye_probe check "$scratch/candidate" --oracle
+      - name: Verify recipe metadata with an independent oracle
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.recipe_metadata_probe build "$scratch/input"
+          python -B -m tools.family_benchmark check recipe-source "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input" "$scratch/candidate"
+          python -B -m tools.family_benchmark check recipe-artifacts "$scratch/candidate/src/generated/main/resources"
+          python -B -m tests.recipe_metadata_probe prepare "$scratch/candidate" "$scratch/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.recipe_metadata_probe check "$scratch/candidate"
+      - name: Verify same-ID block placer with an independent oracle
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.test_same_id_placer build "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input" "$scratch/candidate"
+          python -B -m tests.test_same_id_placer prepare "$scratch/candidate" "$scratch/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$scratch/overlay/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.test_same_id_placer check "$scratch/candidate"
+      - name: Verify natural ore generation in fresh Overworld chunks
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.world_fixture build "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input/ore-lab" "$scratch/candidate"
+          python -B -m tests.world_fixture prepare "$scratch/candidate" "$scratch/control"
+          if ! python -B -m tools.warm_worldgen_probe "$scratch/candidate" "$scratch/warm.log" --cache "$GRADLE_USER_HOME"; then
+            if [[ -f "$scratch/warm.log" ]]; then tail -n 120 "$scratch/warm.log"; fi
+            exit 1
+          fi
+          if ! python -B -m tests.worldgen_probe run "$scratch/candidate" "$scratch/control" "$scratch/evidence" --cache "$GRADLE_USER_HOME"; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.worldgen_probe check "$scratch/evidence"
+      - name: Verify Grove Circuit in fresh Overworld chunks
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m bedrock_port convert tests/graph_probe_assets/fixture "$scratch/candidate" > "$scratch/conversion.json"
+          python -B -m tests.graph_probe source "$scratch/candidate"
+          if ! python -B -m tests.graph_probe run "$scratch/candidate" "$scratch/evidence" --cache "$GRADLE_USER_HOME"; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.graph_probe check "$scratch/evidence"
+      - name: Verify Frontier Survey biome attachments and natural template placement
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.frontier_probe build "$scratch/bedrock"
+          python -B -m bedrock_port convert "$scratch/bedrock" "$scratch/candidate" > "$scratch/conversion.json"
+          python -B -m tests.frontier_probe source "$scratch/candidate"
+          if ! python -B -m tests.frontier_probe run "$scratch/candidate" "$scratch/evidence" --cache "$GRADLE_USER_HOME"; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.frontier_probe check "$scratch/evidence"
+      - name: Verify Frontier Survey random and default orientation
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          for variant in random omitted; do
+            scratch=$(mktemp -d)
+            python -B -m tests.frontier_probe build "$scratch/bedrock" --variant "$variant"
+            python -B -m bedrock_port convert "$scratch/bedrock" "$scratch/candidate" > "$scratch/conversion.json"
+            python -B -m tests.frontier_probe source "$scratch/candidate" --variant "$variant"
+            if ! python -B -m tests.frontier_probe run "$scratch/candidate" "$scratch/evidence" \
+              --cache "$GRADLE_USER_HOME" --variant "$variant"; then
+              for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+                if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+              done
+              exit 1
+            fi
+            python -B -m tests.frontier_probe check "$scratch/evidence" --variant "$variant"
+          done
+      - name: Verify Frontier Survey issue #12 placement boundaries
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.frontier_probe build "$scratch/bedrock" --variant issue12
+          python -B -m bedrock_port convert "$scratch/bedrock" "$scratch/candidate" > "$scratch/conversion.json"
+          python -B -m tests.frontier_probe source "$scratch/candidate" --variant issue12
+          if ! python -B -m tests.frontier_probe run "$scratch/candidate" "$scratch/evidence" \
+            --cache "$GRADLE_USER_HOME" --variant issue12; then
+            for log in "$scratch/evidence/candidate.log" "$scratch/evidence/control.log"; do
+              if [[ -f "$log" ]]; then tail -n 120 "$log"; fi
+            done
+            exit 1
+          fi
+          python -B -m tests.frontier_probe check "$scratch/evidence" --variant issue12
+      - name: Verify native entity rendering and playback in the Minecraft client
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
+          scratch=$(mktemp -d)
+          python -B -m tests.entity_client_probe build "$scratch/rp"
+          python -B -m bedrock_port generate-entity "$scratch/rp" "$scratch/candidate" \
+            --geometry geometry.hinge_probe --texture textures/entity/hinge.png --clip animation.hinge_probe.slide
+          assets="$PWD/tests/entity_client_assets"
+          entity=bedrock_port_generated:preview
+          # Warm the same client task graph (including Loom assets and probe dependencies)
+          # without launching Minecraft. The actual probe runs offline in a fresh copy.
+          cat > "$scratch/warm-client.gradle" <<'GRADLE'
+          gradle.rootProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.JavaExec).configureEach { task ->
+                  if (task.name != 'runClient') return
+                  task.onlyIf {
+                      task.classpath.files
+                      task.jvmArgumentProviders.each { it.asArguments() }
+                      task.argumentProviders.each { it.asArguments() }
+                      return false
+                  }
+              }
+          }
+          GRADLE
+          if ! ENTITY_PROBE_ASSETS="$assets" ENTITY_PROBE_ID="$entity" ENTITY_PROBE_REPORT="$scratch/warm-unused.json" \
+            gradle --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+              -I "$assets/overlay.gradle" -I "$scratch/warm-client.gradle" \
+              -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true \
+              -Porg.gradle.java.installations.auto-download=false \
+              -Porg.gradle.java.installations.auto-detect=false runClient > "$scratch/warm.log" 2>&1; then
+            tail -n 120 "$scratch/warm.log"
+            exit 1
+          fi
+          if ! LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+            python -B -m tests.entity_client_probe run "$scratch/candidate" "$scratch/evidence" \
+              --cache "$GRADLE_USER_HOME" --entity "$entity"; then
+            if [[ -f "$scratch/evidence/client.log" ]]; then tail -n 120 "$scratch/evidence/client.log"; fi
+            exit 1
+          fi
+      - name: Verify native item glint in the Minecraft client
+        id: item_glint_client
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/item-glint.XXXXXX")
+          printf 'path=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
+          export GLINT_PROBE_ASSETS="$PWD/tests/item_glint_assets"
+          export GLINT_PROBE_FRAMES="$scratch/evidence/frames"
+          python -B -m tests.fixtures "$scratch/fixtures"
+          python -B -m bedrock_port convert "$scratch/fixtures/pixel-kiln.mcaddon" "$scratch/candidate"
+          python -B -m tests.item_glint_probe prepare "$scratch/candidate" "$scratch/evidence"
+          args=(--no-daemon --max-workers=2 --console=plain -p "$scratch/evidence/project"
+                -I "$GLINT_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g
+                -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false
+                -Porg.gradle.java.installations.auto-detect=false)
+          if ! timeout 4m gradle "${args[@]}" -PwarmItemGlintOnly runClient > "$scratch/warm.log" 2>&1; then
+            tail -100 "$scratch/warm.log"
+            exit 1
+          fi
+          if ! LIBGL_ALWAYS_SOFTWARE=1 timeout 5m xvfb-run -a -s '-screen 0 1280x720x24' \
+              gradle --offline "${args[@]}" runClient > "$scratch/client.log" 2>&1; then
+            tail -120 "$scratch/client.log"
+            exit 1
+          fi
+          python -B -m tests.item_glint_probe check "$GLINT_PROBE_FRAMES"
+      - name: Verify signed face UVs and two-clock playback with Prism
+        shell: bash
+        run: |
+          set -e
+          scratch=$(mktemp -d)
+          python -B -m unittest tests.test_visual_extensions_probe tests.test_entity_client_probe
+          python -B -m tests.visual_extensions_probe build "$scratch/prism-rp"
+          python -B -m bedrock_port generate-entity "$scratch/prism-rp" "$scratch/prism-candidate" \
+            --geometry geometry.prism_probe --texture textures/entity/prism.png \
+            --clip animation.prism_probe.waves
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+            python -B -m tests.visual_extensions_probe run "$scratch/prism-candidate" "$scratch/prism-evidence" \
+            --cache "$GRADLE_USER_HOME" --entity bedrock_port_generated:preview
+          python -B -m tests.visual_extensions_probe check "$scratch/prism-evidence/observed.json"
+      - name: Verify native mob behavior on the Minecraft server
+        id: behavior_server
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.behavior_probe build "$scratch/input"
+          python -B -m bedrock_port generate-mob "$scratch/input" "$scratch/candidate" \
+            --entity behavior_probe:hinge --geometry geometry.hinge_probe \
+            --texture textures/entity/hinge.png --clip animation.hinge_probe.slide
+          if ! python -B -m tests.behavior_probe run "$scratch/candidate" "$scratch/server" \
+            --cache "$GRADLE_USER_HOME"; then
+            if [[ -f "$scratch/server/server.log" ]]; then tail -n 120 "$scratch/server/server.log"; fi
+            exit 1
+          fi
+          python -B -m tests.behavior_probe check "$scratch/server/results.xml"
+          printf 'scratch=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
+      - name: Verify native mob locomotion poses in the Minecraft client
+        timeout-minutes: 12
+        shell: bash
+        env:
+          BEHAVIOR_SCRATCH: ${{ steps.behavior_server.outputs.scratch }}
+        run: |
+          scratch="$BEHAVIOR_SCRATCH"
+          export ENTITY_PROBE_ASSETS="$PWD/tests/entity_client_assets"
+          export BEHAVIOR_CLIENT_ASSETS="$PWD/tests/behavior_probe_assets/client"
+          export ENTITY_PROBE_ID=behavior_probe:hinge
+          export ENTITY_PROBE_REPORT="$scratch/client-observed.json"
+          if ! LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+            gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/candidate" \
+            -I "$ENTITY_PROBE_ASSETS/overlay.gradle" -I "$BEHAVIOR_CLIENT_ASSETS/overlay.gradle" \
+            -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true \
+            -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false runClient > "$scratch/client.log" 2>&1; then
+            tail -n 120 "$scratch/client.log"
+            exit 1
+          fi
+          test -s "$ENTITY_PROBE_REPORT"
+      - name: Verify Hinge observation and retaliation
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          python -B -m tests.behavior_probe build "$scratch/input" --goals
+          python -B -m bedrock_port generate-mob "$scratch/input" "$scratch/candidate" --entity behavior_probe:hinge
+          python -B -m tests.roadmap_mob_control_assets.visibility prepare "$scratch/candidate" "$scratch/server" --combined
+          export MOB_VISIBILITY_ASSETS="$scratch/server/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/server/project" \
+            -I "$MOB_VISIBILITY_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false runGameTest
+          python -B -m tests.roadmap_mob_control_assets.visibility check "$scratch/server/results.xml" --combined
+      - name: Verify auto-linked mob behavior and entity-age playback
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -e
+          python -B -m unittest tests.test_auto_mob_probe
+          scratch=$(mktemp -d)
+          python -B -m tests.auto_mob_probe build "$scratch/input"
+          for mode in animated static; do
+            python -B -m bedrock_port generate-mob "$scratch/input/$mode" "$scratch/$mode" \
+              --entity behavior_probe:hinge > "$scratch/$mode-generation.json"
+          done
+          if ! python -B -m tests.behavior_probe run "$scratch/animated" "$scratch/server" \
+            --cache "$GRADLE_USER_HOME"; then
+            if [[ -f "$scratch/server/server.log" ]]; then tail -n 120 "$scratch/server/server.log"; fi
+            exit 1
+          fi
+          export ENTITY_PROBE_ASSETS="$PWD/tests/entity_client_assets"
+          export BEHAVIOR_CLIENT_ASSETS="$PWD/tests/auto_mob_assets/client"
+          export ENTITY_PROBE_ID=behavior_probe:hinge
+          for mode in animated static; do
+            export ENTITY_PROBE_REPORT="$scratch/$mode.json"
+            if ! LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1280x720x24' \
+              gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/$mode" \
+                -I "$ENTITY_PROBE_ASSETS/overlay.gradle" -I "$PWD/tests/behavior_probe_assets/client/overlay.gradle" \
+                -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true \
+                -Porg.gradle.java.installations.auto-download=false \
+                -Porg.gradle.java.installations.auto-detect=false runClient > "$scratch/$mode-client.log" 2>&1; then
+              tail -n 120 "$scratch/$mode-client.log"
+              exit 1
+            fi
+          done
+          python -B -m tests.auto_mob_probe check "$scratch/animated.json" "$scratch/static.json"
+      - name: Verify native item consumption in the Minecraft server
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          # Replay the original Star Cracker probe with the Gradle home warmed above.
+          scratch=$(mktemp -d)
+          python -B -m tests.mechanic_probe build "$scratch/input"
+          python -B -m bedrock_port generate-mechanic "$scratch/input" "$scratch/candidate" \
+            --item mechanic_probe:star_cracker --component mechanic_probe:after_cracker
+          python -B -m tests.mechanic_probe prepare "$scratch/candidate" "$scratch/server"
+          export MECHANIC_PROBE_ASSETS="$scratch/server/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/server/project" \
+            -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.mechanic_probe check "$scratch/server/results.xml"
+      - name: Verify auto-linked item consumption in the Minecraft server
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -eu
+          python -B -m unittest tests.test_callback_probe
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          python -B -m tests.callback_probe build "$scratch/input"
+          python -B -m bedrock_port analyze-scripts "$scratch/input" > "$scratch/analysis.json"
+          python -B -m bedrock_port generate-mechanic "$scratch/input" "$scratch/candidate" \
+            --item callback_probe:moon_biscuit --component callback_probe:after_biscuit \
+            > "$scratch/generation.json"
+          python -B -m tests.roadmap_behavior_assets.offhand prepare "$scratch/candidate" "$scratch/server"
+          export MECHANIC_PROBE_ASSETS="$scratch/server/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/server/project" \
+            -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false build runGameTest
+          python -B -m tests.roadmap_behavior_assets.offhand check "$scratch/server/results.xml"
+      - name: Verify callback integration in an existing Fabric host and strict helper generation
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -eu
+          python -B -m unittest tests.test_integration_probe
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          assets="$PWD/tests/integration_probe_assets"
+          python -B -m tests.callback_probe build "$scratch/input"
+          python -B -m tests.integration_probe prepare "$scratch/input" "$assets/host" "$scratch/host-run" \
+            --item callback_probe:moon_biscuit --component callback_probe:after_biscuit
+
+          # Exercise strict generation separately using the public helper registration.
+          cp -R "$scratch/input" "$scratch/helper"
+          cp "$assets/helper-consumption.js" "$scratch/helper/scripts/consumption.js"
+          python -B -m bedrock_port generate-mechanic "$scratch/helper" "$scratch/helper-generated" \
+            --item callback_probe:moon_biscuit --component callback_probe:after_biscuit
+          python -B -m tests.mechanic_probe prepare "$scratch/helper-generated" "$scratch/helper-run" \
+            --expectations "$assets/expectations.json"
+
+          for run in host-run helper-run; do
+            export MECHANIC_PROBE_ASSETS="$scratch/$run/overlay"
+            gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/$run/project" \
+              -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+              -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+              -Porg.gradle.java.installations.auto-detect=false build runGameTest
+            python -B -m tests.mechanic_probe check "$scratch/$run/results.xml"
+          done
