@@ -1,0 +1,7 @@
+{
+  "environment": "minecraft:default",
+  "function": "bedrock_port_gametest:six_faces/survival_full_cube",
+  "max_ticks": 20,
+  "structure": "fabric-gametest-api-v1:empty",
+  "type": "minecraft:function"
+}
