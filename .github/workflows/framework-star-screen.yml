@@ -1,0 +1,138 @@
+name: Opt-in normal convert consumption Java GameTest
+on:
+  push:
+    branches: ['framework/star-convert-screen-01']
+    paths: ['.github/workflows/framework-star-screen.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      github.repository == 'UserTxmi/Bedrock-Port-Toolkit'
+      && github.repository_id == '1476173917'
+      && toJSON(github.event.repository.private) == 'false'
+      && github.ref == 'refs/heads/framework/star-convert-screen-01'
+      && github.event.before == 'a0d23e93dad8852d4656e15cec7a3093003c591d'
+      && github.event.created == false
+      && github.event.deleted == false
+      && github.event.forced == false
+      && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 'a0d23e93dad8852d4656e15cec7a3093003c591d'
+          persist-credentials: false
+      - name: Verify isolated input
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 'a0d23e93dad8852d4656e15cec7a3093003c591d'
+          test "$(git rev-parse HEAD^{tree})" = '90d376107189795f0f059a57100880b42bfb1468'
+          test ! -e .github/workflows/framework-star-screen.yml
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          problem-matcher: true # Keep the Java annotations enabled by setup-java v4.
+      - name: Set a disposable Gradle user home
+        shell: bash
+        run: printf 'GRADLE_USER_HOME=%s\n' "$RUNNER_TEMP/bedrock-port-gradle" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.8.2'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          develocity-injection-enabled: false
+      - name: Observe consumption from ordinary convert in Java
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage=generate
+          trap 'rc=$?; echo "::error::Star Cracker verification stopped at ${stage} (exit ${rc})."; exit "$rc"' ERR
+          scratch=$(mktemp -d "$RUNNER_TEMP/normal-star.XXXXXX")
+          python -B -m tests.mechanic_probe build "$scratch/input"
+          python -B -m bedrock_port convert "$scratch/input" "$scratch/product" > "$scratch/report.json"
+          stage=prepare-oracle
+          python -B -m tests.mechanic_probe prepare "$scratch/product" "$scratch/oracle"
+          # The generic oracle stages an extra copy of production: make it unavailable at its usual path.
+          # Gradle must be invoked in the original project that was just produced by convert.
+          mv -- "$scratch/oracle/project" "$scratch/unused-oracle-copy"
+          export MECHANIC_PROBE_ASSETS="$scratch/oracle/overlay"
+          test ! -e "$scratch/oracle/project" && test ! -e "$scratch/oracle/results.xml"
+          cat > "$scratch/check-source.py" <<'PYCODE'
+          import gzip, hashlib, json, sys
+          from pathlib import Path
+
+          def digest(paths, base):
+              rows = {}
+              for p in paths:
+                  if p.is_file():
+                      if p.is_symlink(): raise ValueError('unexpected symlink')
+                      data = p.read_bytes()
+                      if p.suffix == '.nbt': data = gzip.decompress(data)
+                      rows[p.relative_to(base).as_posix()] = hashlib.sha256(data).hexdigest()
+              return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(',',':')).encode()).hexdigest()
+
+          root = Path(sys.argv[1]); product = root / 'product'; overlay = root / 'oracle' / 'overlay'
+          manifest = json.loads((product/'src/generated/main/resources/fabric.mod.json').read_text())
+          if manifest['id'] != 'bedrock_port_generated' or manifest['entrypoints'] != {'main':['bedrockport.generated.GeneratedMod']}:
+              raise ValueError('Expected ordinary project and a single initializer')
+          r = json.loads((root/'report.json').read_text())
+          if (r['counts'] != {'emitted':1, 'planned':1,'unsupported':1} or
+              [(row['type'],row['id']) for row in r['emitted']] != [('item','mechanic_probe:star_cracker')]):
+              raise ValueError('Expected one normal conversion with the original item ID')
+          hashes = [
+              digest([product/'build.gradle', product/'settings.gradle', *list((product/'src').rglob('*'))], product),
+              digest(overlay.rglob('*'), overlay),
+          ]
+          if hashes != ['1197545086feaf69f04a7df8d759c98f422d334765184b6c37e8207045d677c7','52086e9e5e120a9ff0dfe7669e62a59e781d746d9cfd6c795f1d91bc243aef57']:
+              raise ValueError('Production or independent oracle changed: '+str(hashes))
+          PYCODE
+          python -B "$scratch/check-source.py" "$scratch"
+          stage=native-server
+          if ! timeout 12m gradle --no-daemon --max-workers=2 --console=plain -p "$scratch/product" -I "$MECHANIC_PROBE_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false -Porg.gradle.java.installations.auto-detect=false build runGameTest > "$scratch/server.log" 2>&1; then
+            tail -n 120 "$scratch/server.log"
+            echo "::error::Normal conversion build or Java GameTest failed or timed out"
+            exit 1
+          fi
+          stage=verify-output
+          python -B "$scratch/check-source.py" "$scratch"
+          python -B - "$scratch/product/build/libs" <<'PYJAR'
+          import json, sys, zipfile
+          from pathlib import Path
+          expected = {'fabric.mod.json','bedrockport/generated/GeneratedMod.class','bedrockport/generated/consumption/MechanicMod.class','bedrockport/generated/consumption/MechanicMod$1.class'}
+          for jar in Path(sys.argv[1]).glob('*.jar'):
+              with zipfile.ZipFile(jar) as z:
+                  if not expected.issubset(z.namelist()): continue
+                  m=json.loads(z.read('fabric.mod.json'))
+                  if m.get('id')=='bedrock_port_generated' and m.get('entrypoints')=={'main':['bedrockport.generated.GeneratedMod']}: break
+          else:
+              raise ValueError('Normal mod with one initializer and item implementation missing from build outputs')
+          PYJAR
+          python -B -m tests.mechanic_probe check "$scratch/oracle/results.xml"
+          python -B - "$scratch/oracle/results.xml" <<'PYXML'
+          import json, os, sys, subprocess
+          from xml.etree import ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          want = sorted('bedrock_port_gametest:'+n for n in ('completion','cancelled','other_food'))
+          rows = list(root.iter('testcase')); names = sorted(r.get('name','') for r in rows)
+          if root.tag not in {'testsuite','testsuites'} or names != want or any(
+              n.tag in {'error','failure','disabled','skipped'} or
+              any(n.get(attr) not in {None,'0'} for attr in ('errors','failures','disabled','skipped'))
+              for n in root.iter()) or any(
+              row.get('status','').lower() not in {'','success','passed','pass','run'} for row in rows):
+              raise ValueError('Expected three unique successful named Java tests')
+          evidence = {'normal_convert_consumption_java':'verified','runtime':'Minecraft Java 26.3','item':'mechanic_probe:star_cracker',
+                      'cases':names, 'workload':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+                      'tree':subprocess.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip()}
+          line = json.dumps(evidence,sort_keys=True)
+          print(line)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:
+              f.write('Normal convert, Star Cracker consumption only; not visuals, acquisition, Bedrock or general script parity.\n\n'+line+'\n')
+          PYXML
