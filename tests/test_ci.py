@@ -70,7 +70,9 @@ class WorkflowProbeTests(unittest.TestCase):
             ("Verify red dye crafting with an independent oracle", "red_dye_probe",
              {"build", "prepare", "check"}, "--oracle"),
             ("Verify Hinge observation and retaliation", "behavior_probe",
-             {"build", "run", "check"}, "--goals"),
+             {"build"}, "--goals"),
+            ("Verify Hinge observation and retaliation", "roadmap_mob_control_assets.visibility",
+             {"prepare", "check"}, "--combined"),
             ("Verify Frontier Survey random and default orientation", "frontier_probe",
              {"build", "source", "run", "check"}, "--variant"),
             ("Verify native item glint in the Minecraft client", "item_glint_probe",
@@ -105,6 +107,18 @@ class WorkflowProbeTests(unittest.TestCase):
                         self.assertIn(flag, options)
                     if name == "Verify Frontier Survey issue #12 placement boundaries":
                         self.assertEqual(command[command.index("--variant") + 1].removesuffix(";"), "issue12")
+                if module == "roadmap_mob_control_assets.visibility":
+                    sequence = [
+                        'tests.behavior_probe build "$scratch/input" --goals',
+                        'bedrock_port generate-mob "$scratch/input" "$scratch/candidate"',
+                        'tests.roadmap_mob_control_assets.visibility prepare "$scratch/candidate" "$scratch/server" --combined',
+                        'gradle --offline', 'runGameTest',
+                        'tests.roadmap_mob_control_assets.visibility check "$scratch/server/results.xml" --combined',
+                    ]
+                    positions = [script.index(token) for token in sequence]
+                    self.assertEqual(positions, sorted(positions))
+                    self.assertEqual(len(re.findall(r"(?m)^ +gradle +", script)), 1)
+                    self.assertEqual(script.count("runGameTest"), 1)
                 if module == "test_same_id_placer":
                     steps_in_order = ['tests.test_same_id_placer build "$scratch/input"',
                                       'bedrock_port convert "$scratch/input" "$scratch/candidate"',

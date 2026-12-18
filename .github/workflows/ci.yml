@@ -347,12 +347,13 @@ jobs:
           scratch=$(mktemp -d)
           python -B -m tests.behavior_probe build "$scratch/input" --goals
           python -B -m bedrock_port generate-mob "$scratch/input" "$scratch/candidate" --entity behavior_probe:hinge
-          if ! python -B -m tests.behavior_probe run "$scratch/candidate" "$scratch/server" \
-            --cache "$GRADLE_USER_HOME" --goals; then
-            if [[ -f "$scratch/server/server.log" ]]; then tail -n 120 "$scratch/server/server.log"; fi
-            exit 1
-          fi
-          python -B -m tests.behavior_probe check "$scratch/server/results.xml" --goals
+          python -B -m tests.roadmap_mob_control_assets.visibility prepare "$scratch/candidate" "$scratch/server" --combined
+          export MOB_VISIBILITY_ASSETS="$scratch/server/overlay"
+          gradle --offline --no-daemon --max-workers=2 --console=plain -p "$scratch/server/project" \
+            -I "$MOB_VISIBILITY_ASSETS/overlay.gradle" -Dorg.gradle.jvmargs=-Xmx1g \
+            -Pfabric.loom.disableObfuscation=true -Porg.gradle.java.installations.auto-download=false \
+            -Porg.gradle.java.installations.auto-detect=false runGameTest
+          python -B -m tests.roadmap_mob_control_assets.visibility check "$scratch/server/results.xml" --combined
       - name: Verify auto-linked mob behavior and entity-age playback
         timeout-minutes: 12
         shell: bash
