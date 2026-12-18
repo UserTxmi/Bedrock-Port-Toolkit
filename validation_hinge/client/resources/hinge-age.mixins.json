@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "bedrockport.ageprobe.mixin",
+  "client": ["ObserveAge"],
+  "injectors": {"defaultRequire": 1}
+}
